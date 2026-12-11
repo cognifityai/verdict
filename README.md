@@ -6,7 +6,7 @@
 
 Verdict connects an agent's runs, turns, tools, tests, and application-reported outcomes to the model calls made along the way. It helps answer what happened, where time and tokens went, which failures need attention, and whether measured behavior changed. The dashboard brings capture, investigation, evaluation, comparison, and monitoring into one workflow.
 
-Verdict is local-first. A Python application can write to SQLite or PostgreSQL, or spool bounded records that `verdict-import agent-file` or the shipper and collector bring into a store. Claude Code and Codex history imports are additional ways to explore agent activity; they are not the scope of the product.
+Verdict is local-first. A Python application can write to SQLite or PostgreSQL, or spool bounded records that `verdict-import agent-file` or the shipper and collector bring into a store.
 
 The dashboard includes guided Home and setup, worker status, source and agent groups, and optional explanations of selected evidence. This README describes the source checkout; the published package can lag until the next release.
 
