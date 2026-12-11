@@ -42,6 +42,8 @@ _warned_stale = False
 # Sources: Anthropic / OpenAI / Google public pricing pages.
 PRICE_PER_1K: dict[str, tuple[float, float]] = {
     # Anthropic (USD per 1K tokens)
+    "claude-fable-5-2": (0.008, 0.040),
+    "claude-mythos-5-2": (0.008, 0.040),
     "claude-fable-5": (0.010, 0.050),
     "claude-mythos-5": (0.010, 0.050),
     "claude-opus-5-5": (0.004, 0.020),
@@ -54,6 +56,7 @@ PRICE_PER_1K: dict[str, tuple[float, float]] = {
     "claude-opus-4-1-20250805": (0.015, 0.075),
     "claude-opus-4-20250514": (0.015, 0.075),
     "claude-sonnet-4-6": (0.003, 0.015),
+    "claude-sonnet-4-20250514": (0.003, 0.015),
     "claude-haiku-4-5": (0.001, 0.005),
     "claude-sonnet-4-5": (0.003, 0.015),
     "claude-3-5-haiku": (0.0008, 0.004),
@@ -210,6 +213,8 @@ def compute_cost_usd(
 # a response reports as one-hour writes at 2x.
 _ANTHROPIC_CACHE_READ = 0.1
 _ANTHROPIC_CACHE_READ_BY_MODEL: tuple[tuple[str, float], ...] = (
+    ("claude-fable-5-2", 0.025),
+    ("claude-mythos-5-2", 0.025),
     ("claude-fable-5-1", 0.025),
     ("claude-mythos-5-1", 0.025),
     ("claude-opus-5-5", 0.05),
