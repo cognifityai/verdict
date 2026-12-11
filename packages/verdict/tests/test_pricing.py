@@ -199,6 +199,34 @@ def test_opus_4_and_41_known_release_ids_keep_their_verified_rate():
     assert compute_cost_usd("claude-opus-4-9-20260901", 1000, 1000) is None
 
 
+def test_sonnet_4_and_5_2_release_ids_use_their_published_rate():
+    published = {
+        # Sonnet 4: $3 / $15 per million tokens; Claude API and Google Cloud ids.
+        "claude-sonnet-4-20250514": 0.018,
+        "claude-sonnet-4@20250514": 0.018,
+        # Fable and Mythos 5.2: $8 / $40, below Fable and Mythos 5 ($10 / $50).
+        "claude-fable-5-2": 0.048,
+        "anthropic.claude-fable-5-2": 0.048,
+        "global.anthropic.claude-fable-5-2": 0.048,
+        "claude-mythos-5-2": 0.048,
+        "anthropic.claude-mythos-5-2": 0.048,
+        "global.anthropic.claude-mythos-5-2": 0.048,
+        "claude-fable-5": 0.06,
+        "claude-mythos-5-1": 0.06,
+    }
+    for model, cost in published.items():
+        assert math.isclose(
+            compute_cost_usd(model, 1000, 1000) or 0.0, cost, rel_tol=1e-9,
+        ), model
+
+    # Only the documented Sonnet 4 release id is priced; unknown Sonnet 4.x
+    # versions stay unpriced.
+    assert compute_cost_usd("claude-sonnet-4-7", 1000, 1000) is None
+    # Haiku 5.5 prices prompts over 100,000 tokens higher; one static rate
+    # cannot represent it, so it stays unpriced.
+    assert compute_cost_usd("claude-haiku-5-5", 1000, 1000) is None
+
+
 def test_anthropic_family_catchalls_cannot_price_unknown_versions():
     forbidden_family_catchalls = {"claude-opus", "claude-sonnet", "claude-haiku"}
 

@@ -90,6 +90,8 @@ def test_anthropic_models_with_reduced_cache_read_rates() -> None:
         )
 
     # Published cache-read prices per million tokens.
+    assert cached_million("claude-fable-5-2") == pytest.approx(0.20)
+    assert cached_million("claude-mythos-5-2") == pytest.approx(0.20)
     assert cached_million("claude-fable-5-1") == pytest.approx(0.25)
     assert cached_million("claude-mythos-5-1") == pytest.approx(0.25)
     assert cached_million("claude-opus-5-5") == pytest.approx(0.20)

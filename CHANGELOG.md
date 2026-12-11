@@ -26,6 +26,11 @@ the product is refined.
 - Claude Sonnet 5.5 cache reads are priced at Anthropic's published 0.05x
   input rate instead of the default 0.1x. This applies to provider-call cost
   and to local agent-turn list prices; Sonnet 5 keeps 0.1x.
+- The static price table adds Claude Fable 5.2 and Mythos 5.2 ($8 / $40 per
+  million tokens, cache reads at 0.025x), which were priced as Fable and
+  Mythos 5, and Claude Sonnet 4 (`claude-sonnet-4-20250514`), which was
+  unpriced. Claude Haiku 5.5 stays unpriced: its prompts over 100,000 tokens
+  use higher rates that one static rate cannot represent.
 
 ## [0.1.0b8] - 2026-11-25
 
