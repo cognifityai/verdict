@@ -273,11 +273,11 @@ def test_unknown_model_keeps_cache_evidence_without_a_price(tmp_path, mode):
 
 @pytest.mark.parametrize("model", [
     "claude-opus-5-5",
-    "us.anthropic.claude-opus-5-5-20261101-v1:0",
-    "claude-opus-5-5@20261101",
+    "anthropic.claude-opus-5-5",
+    "global.anthropic.claude-opus-5-5",
 ])
 def test_provider_prefixed_ids_use_the_model_cache_read_rate(tmp_path, model):
-    """Bedrock and Vertex ids keep their base price and per-model read rate."""
+    """Documented Bedrock ids keep the base price and per-model read rate."""
     with _real_anthropic_client(
         tmp_path, "prefixed-model", responder=_responder(CACHED_USAGE),
     ) as (_, provider, storage):
