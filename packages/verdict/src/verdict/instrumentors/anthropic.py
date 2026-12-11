@@ -29,7 +29,7 @@ from verdict.instrumentors.base import (
     record_response_tool_calls,
     should_sample_trace,
 )
-from verdict.pricing import compute_cost_usd
+from verdict.pricing import anthropic_cache_cost_usd, compute_cost_usd
 from verdict.redaction import redact, redact_messages
 from verdict.schema import (
     Operation,
@@ -43,6 +43,61 @@ if TYPE_CHECKING:
 
 # Dedicated RNG so an app calling random.seed() can't perturb our sampling.
 _rng = random.Random()
+
+# Anthropic reports prompt-cache tokens separately from ``input_tokens``. Traces
+# store input that includes them, as for other providers: cache reads use the
+# shared cached-input tag, and cache writes keep their own tag.
+CACHED_INPUT_TOKENS_TAG = "verdict.cached_input_tokens"
+CACHE_WRITE_INPUT_TOKENS_TAG = "verdict.cache_write_input_tokens"
+
+
+def _cache_usage(usage: Any) -> tuple[int | None, int | None, int | None]:
+    """Return cache read, cache write, and one-hour cache write counts."""
+    creation = getattr(usage, "cache_creation", None)
+    if isinstance(creation, dict):
+        write_1h = creation.get("ephemeral_1h_input_tokens")
+    else:
+        write_1h = getattr(creation, "ephemeral_1h_input_tokens", None)
+    return (
+        normalize_optional_integer(getattr(usage, "cache_read_input_tokens", None)),
+        normalize_optional_integer(getattr(usage, "cache_creation_input_tokens", None)),
+        normalize_optional_integer(write_1h),
+    )
+
+
+def _record_cache_usage(
+    trace: Trace,
+    read: int | None,
+    write: int | None,
+    write_1h: int | None,
+) -> None:
+    """Fold cache counts into a trace already priced from uncached input."""
+    try:
+        if read is None and write is None:
+            return
+        tags = {
+            tag: str(count)
+            for tag, count in (
+                (CACHED_INPUT_TOKENS_TAG, read),
+                (CACHE_WRITE_INPUT_TOKENS_TAG, write),
+            )
+            if count is not None
+        }
+        trace.tags = {**trace.tags, **tags}
+        if trace.input_tokens is not None:
+            trace.input_tokens += (read or 0) + (write or 0)
+        if trace.cost_usd is None:
+            return
+        cache_cost = anthropic_cache_cost_usd(
+            trace.response_model or trace.request_model,
+            cache_read_input_tokens=read,
+            cache_write_input_tokens=write,
+            cache_write_1h_input_tokens=write_1h,
+        )
+        if cache_cost is not None:
+            trace.cost_usd += cache_cost
+    except Exception:
+        pass
 
 
 def _is_wrapped(mod: Any, cls_name: str, method: str) -> bool:
@@ -421,6 +476,8 @@ class AnthropicInstrumentor(BaseInstrumentor):
                 trace.input_tokens,
                 trace.output_tokens,
             )
+            if usage is not None:
+                _record_cache_usage(trace, *_cache_usage(usage))
             blocks = getattr(resp, "content", None) or []
             record_response_tool_calls(
                 trace, sum(_is_tool_use_block(block) for block in blocks),
@@ -596,6 +653,9 @@ class _StreamingWrapper:
         self._tool_use_blocks = 0
         self._input_tokens: int | None = None
         self._output_tokens: int | None = None
+        self._cache_read_tokens: int | None = None
+        self._cache_write_tokens: int | None = None
+        self._cache_write_1h_tokens: int | None = None
         self._stop_reason: str | None = None
         self._saw_message_stop = False
         self._finalized = False
@@ -709,6 +769,15 @@ class _StreamingWrapper:
             self._input_tokens = input_tokens
         if output_tokens is not None:
             self._output_tokens = output_tokens
+        # Delta counts are cumulative; a field the delta omits keeps its
+        # message_start value.
+        read, write, write_1h = _cache_usage(usage)
+        if read is not None:
+            self._cache_read_tokens = read
+        if write is not None:
+            self._cache_write_tokens = write
+        if write_1h is not None:
+            self._cache_write_1h_tokens = write_1h
 
     def _finalize(self) -> None:
         if self._finalized:
@@ -750,6 +819,12 @@ class _StreamingWrapper:
                 self._trace.response_model or self._trace.request_model,
                 self._trace.input_tokens,
                 self._trace.output_tokens,
+            )
+            _record_cache_usage(
+                self._trace,
+                self._cache_read_tokens,
+                self._cache_write_tokens,
+                self._cache_write_1h_tokens,
             )
             if self._instr.client.capture_content:
                 text = "".join(self._text_chunks)
