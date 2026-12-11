@@ -36,8 +36,9 @@ _warned_stale = False
 # model_substring -> (input_usd_per_1k, output_usd_per_1k)
 #
 # IMPORTANT: these are STATIC base text input/output rates. They do not model
-# cached tokens, long-context tiers, audio, batch/priority modes, data
-# residency, server tools, or negotiated discounts. Review periodically.
+# long-context tiers, audio, batch/priority modes, data residency, server
+# tools, or negotiated discounts. Cached tokens are priced separately from
+# these base rates by the cache helpers below. Review periodically.
 # Sources: Anthropic / OpenAI / Google public pricing pages.
 PRICE_PER_1K: dict[str, tuple[float, float]] = {
     # Anthropic (USD per 1K tokens)
@@ -213,6 +214,7 @@ _ANTHROPIC_CACHE_READ_BY_MODEL: tuple[tuple[str, float], ...] = (
     ("claude-opus-5-5", 0.05),
 )
 _ANTHROPIC_CACHE_WRITE = 1.25
+_ANTHROPIC_CACHE_WRITE_1H = 2.0
 _OPENAI_CACHE_READ_BY_FAMILY: tuple[tuple[str, float], ...] = (
     ("gpt-6.1-sol", 0.05),
     ("gpt-5", 0.1),
@@ -246,6 +248,45 @@ def _cache_read_multiplier(provider: str, model: str) -> float:
         if name == family or name.startswith((family + "-", family + ".")):
             return multiplier
     return _OPENAI_CACHE_READ_DEFAULT
+
+
+def anthropic_cache_cost_usd(
+    model: str,
+    *,
+    cache_read_input_tokens: int | None,
+    cache_write_input_tokens: int | None,
+    cache_write_1h_input_tokens: int | None = None,
+) -> float | None:
+    """Price Anthropic cache reads and writes, which ``input_tokens`` excludes.
+
+    Add the result to ``compute_cost_usd(model, input_tokens, output_tokens)``.
+    ``cache_write_1h_input_tokens`` is the part of the writes made with the
+    one-hour duration; the rest uses the five-minute rate. Provider-prefixed
+    ids such as Bedrock's ``us.anthropic.claude-...`` keep their per-model read
+    rate. Returns ``None`` when no count is given, a count is negative, or the
+    model has no static price; never raises.
+    """
+    try:
+        if cache_read_input_tokens is None and cache_write_input_tokens is None:
+            return None
+        read = cache_read_input_tokens or 0
+        write = cache_write_input_tokens or 0
+        write_1h = min(cache_write_1h_input_tokens or 0, write)
+        if read < 0 or write < 0 or write_1h < 0:
+            return None
+        input_rate_cost = compute_cost_usd(model, 1000, 0)
+        if input_rate_cost is None:
+            return None
+        name = model.lower().rsplit("/", 1)[-1].replace("@", "-")
+        name = name[name.find("claude"):] if "claude" in name else name
+        weighted = (
+            read * _cache_read_multiplier("anthropic", name)
+            + (write - write_1h) * _ANTHROPIC_CACHE_WRITE
+            + write_1h * _ANTHROPIC_CACHE_WRITE_1H
+        )
+        return float(weighted / 1000.0 * input_rate_cost)
+    except Exception:
+        return None
 
 
 def estimate_turn_cost_usd(
