@@ -6,6 +6,21 @@ the product is refined.
 
 ## [Unreleased]
 
+### Changed
+
+- Anthropic SDK capture records prompt-cache tokens. Anthropic reports cache
+  reads and cache writes separately from `input_tokens`, and traces previously
+  dropped them, so token totals and `cost_usd` for cached calls were
+  understated. Non-streaming calls, `stream=True`, and `messages.stream()` now
+  store `input_tokens` including cache reads and writes, as other providers do,
+  record cache reads in the existing `verdict.cached_input_tokens` tag and cache
+  writes in `verdict.cache_write_input_tokens`, and price each part: reads at
+  the model's cache-read rate, five-minute writes at 1.25x input, and writes
+  the response reports as one-hour writes at 2x input. The Report counts cache
+  writes as uncached input. Calls without cache counts are unchanged, and
+  stored traces are not repriced. OpenAI and Google cached input and imported
+  Claude Code traces are not yet handled this way.
+
 ## [0.1.0b8] - 2026-11-25
 
 ### Added
