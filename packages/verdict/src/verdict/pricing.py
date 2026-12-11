@@ -204,9 +204,10 @@ def compute_cost_usd(
 # matched in order and an unlisted family uses 0.5, the least generous listed
 # discount, so an unknown family is never under-priced.
 # Anthropic cache reads are 10% of input except on the models listed here;
-# cache writes are the five-minute rate. One-hour cache writes cost 2x input,
-# but the normalized turn fields do not record which duration was used, so the
-# estimate assumes five-minute writes.
+# cache writes are the five-minute rate. One-hour cache writes cost 2x input.
+# The normalized turn fields do not record which duration was used, so turn
+# estimates assume five-minute writes; provider-call capture prices the writes
+# a response reports as one-hour writes at 2x.
 _ANTHROPIC_CACHE_READ = 0.1
 _ANTHROPIC_CACHE_READ_BY_MODEL: tuple[tuple[str, float], ...] = (
     ("claude-fable-5-1", 0.025),
@@ -257,7 +258,7 @@ def anthropic_cache_cost_usd(
     cache_write_input_tokens: int | None,
     cache_write_1h_input_tokens: int | None = None,
 ) -> float | None:
-    """Price Anthropic cache reads and writes, which ``input_tokens`` excludes.
+    """Price Anthropic cache reads and writes, which the API's ``input_tokens`` excludes.
 
     Add the result to ``compute_cost_usd(model, input_tokens, output_tokens)``.
     ``cache_write_1h_input_tokens`` is the part of the writes made with the
