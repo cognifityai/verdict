@@ -291,6 +291,31 @@ def test_provider_prefixed_ids_use_the_model_cache_read_rate(tmp_path, model):
     assert trace.cost_usd == pytest.approx(expected)
 
 
+# 10 uncached input, 100,000 cache-read and 200 output tokens at $2 / $10 per
+# million: Sonnet 5.5 reads cost 0.05x input, Sonnet 5 reads keep 0.1x.
+SONNET_5_5_COST = 0.00002 + 0.002 + 100_000 * 0.002 / 1000 * 0.05
+SONNET_5_COST = 0.00002 + 0.002 + 100_000 * 0.002 / 1000 * 0.1
+
+
+@pytest.mark.parametrize(("model", "expected"), [
+    ("claude-sonnet-5-5", SONNET_5_5_COST),
+    ("anthropic.claude-sonnet-5-5", SONNET_5_5_COST),
+    ("global.anthropic.claude-sonnet-5-5", SONNET_5_5_COST),
+    ("claude-sonnet-5", SONNET_5_COST),
+], ids=["sonnet-5-5", "bedrock", "bedrock-global", "sonnet-5"])
+@pytest.mark.parametrize("mode", MODES)
+def test_sonnet_5_5_cache_reads_use_the_published_rate(tmp_path, mode, model, expected):
+    usage = {"input_tokens": 10, "output_tokens": 200,
+             "cache_read_input_tokens": 100_000, "cache_creation_input_tokens": 0}
+    with _real_anthropic_client(
+        tmp_path, "sonnet-rate", responder=_responder(usage),
+    ) as (_, provider, storage):
+        _call(provider, mode, model=model)
+        trace = _only_trace(storage)
+
+    assert trace.cost_usd == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("bad", [True, "9000", -1, 1.5])
 def test_non_sdk_usage_objects_with_unusable_counts_are_ignored(bad):
     """Wrapped or proxy clients may pass usage objects the SDK never parsed."""
