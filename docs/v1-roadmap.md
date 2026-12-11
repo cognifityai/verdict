@@ -110,7 +110,8 @@ Areas under consideration:
   tenant's traces. The legacy `verdict-pipeline` without a registry mode refuses
   a mixed-tenant database. Monitor input is capped at 100,000 stored traces per
   tenant, including judge traces; above that it reports an error.
-- Cost values are estimates from a dated static base-price table; caching,
+- Cost values are estimates from a dated static base-price table. Anthropic
+  SDK capture prices reported prompt-cache tokens; other caching,
   long-context tiers, batch/priority modes, tools, regional uplifts, and
   negotiated discounts are not modeled.
 - Content redaction is best-effort pattern redaction, not a compliance guarantee.
@@ -130,8 +131,9 @@ Areas under consideration:
   deterministic findings. Manual spans and supported provider traces still do
   not automatically reconstruct an authoritative cross-source agent graph or
   prove task success.
-- Cache-aware provider-Trace pricing is not modeled. Local-agent source cache
-  counters are retained as descriptive usage evidence and are not priced.
+- Cache-aware provider-Trace pricing covers Anthropic SDK capture only.
+  OpenAI and Google cached input, and Traces created from local Claude Code
+  history, are not priced at cache rates.
 - Stable intent clusters have IDs and health diagnostics, but no automatic
   human-readable naming or fragmented-cluster merge operation.
 - Direct PostgreSQL capture still connects from each instrumented process

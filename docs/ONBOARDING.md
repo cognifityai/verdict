@@ -1238,7 +1238,8 @@ The dashboard shows per-provider traffic, optional intent clusters, and pass
 rates by rubric dimension. **Report** shows application-only request, tokens
 processed, latency, cost, service, and model summaries; evaluator calls are
 excluded, as are Verdict-owned paired-replay calls. Where exact cache evidence exists, Report separates cached and
-uncached input and states the covered call count. The default period is the
+uncached input and states the covered call count. For Anthropic SDK capture,
+cache reads are cached input and cache writes count as uncached input. The default period is the
 last 30 UTC calendar days; 7-day, 90-day, and all-time
 choices are available. The timeline contains up to 31 active dates in the
 selected period; tables contain at most 20 service/environment rows and 20 model
@@ -1547,7 +1548,8 @@ labels. Check a sample against labels you trust before relying on them.
   or instrumented application records them. Verdict does not independently
   prove task success, artifact state, deployments, or subagent correctness.
 - Judge calls run sequentially. Previewed all-eligible or numeric call caps are
-  supported; cache-aware provider-Trace pricing, human-readable cluster naming, and
+  supported. Cache-aware provider-Trace pricing covers Anthropic SDK capture
+  only; OpenAI and Google cached input, human-readable cluster naming, and
   automatic cluster fusion are not implemented. See `docs/v1-roadmap.md` for
   the scoped follow-ups.
 - Reproduce the validation checks yourself with the scripts here; don't take
