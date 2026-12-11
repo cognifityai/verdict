@@ -213,6 +213,7 @@ _ANTHROPIC_CACHE_READ_BY_MODEL: tuple[tuple[str, float], ...] = (
     ("claude-fable-5-1", 0.025),
     ("claude-mythos-5-1", 0.025),
     ("claude-opus-5-5", 0.05),
+    ("claude-sonnet-5-5", 0.05),
 )
 _ANTHROPIC_CACHE_WRITE = 1.25
 _ANTHROPIC_CACHE_WRITE_1H = 2.0

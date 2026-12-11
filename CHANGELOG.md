@@ -21,6 +21,12 @@ the product is refined.
   stored traces are not repriced. OpenAI and Google cached input and imported
   Claude Code traces are not yet handled this way.
 
+### Fixed
+
+- Claude Sonnet 5.5 cache reads are priced at Anthropic's published 0.05x
+  input rate instead of the default 0.1x. This applies to provider-call cost
+  and to local agent-turn list prices; Sonnet 5 keeps 0.1x.
+
 ## [0.1.0b8] - 2026-11-25
 
 ### Added
