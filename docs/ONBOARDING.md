@@ -92,6 +92,11 @@ Successful capture opens **Home**. Local execution evidence is under
 **Other investigation views → Browse model calls** on that page. Data-source actions remain under
 **Settings → Data Sources**, where **Manage data sources** asks you to approve local
 paths again. The header reports Agent Runs and LLM Calls separately.
+For a Claude Code run, open **Turns and full event timeline** and expand a
+turn. **Largest recorded model-call input** appears alongside the request
+when a call in that turn reports uncached input, cache reads, and cache
+creation. Rescan an existing history source to populate the value after
+upgrading.
 If a manual or worker check skips a local history file or cannot import its
 recent index or Codex diagnostics, the latest cycle reports
 `capture_incomplete` even if analysis succeeded. Inspect that cycle's capture

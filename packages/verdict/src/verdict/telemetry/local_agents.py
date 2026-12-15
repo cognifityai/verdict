@@ -26,6 +26,7 @@ import zstandard
 from verdict.capture import AgentCaptureService
 from verdict.evidence import (
     AGENT_RUN_READ_MAX_TURNS,
+    MAX_PEAK_INPUT_CONTEXT_TOKENS,
     AgentEvent,
     AgentEventType,
     AgentRun,
@@ -203,6 +204,7 @@ class _RawTurn:
     codex_latest_boundary: dict[str, int] | None = None
     claude_usage_by_response_id: dict[str, dict[str, int]] = field(default_factory=dict)
     claude_invalid_response_ids: set[str] = field(default_factory=set)
+    peak_input_context_tokens: int | None = None
     events: list[_RawEvent] = field(default_factory=list)
     event_budget: _EventBudget = field(default_factory=_EventBudget)
 
@@ -583,6 +585,16 @@ def _finalize_claude_usage(turn: _RawTurn) -> None:
         return
     turn.token_usage = usage
     turn.token_usage_basis = "claude_provider_response_sum"
+    input_fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
+    contexts = (
+        sum(item[name] for name in input_fields)
+        for item in turn.claude_usage_by_response_id.values()
+        if input_fields <= item.keys()
+    )
+    turn.peak_input_context_tokens = max(
+        (count for count in contexts if count <= MAX_PEAK_INPUT_CONTEXT_TOKENS),
+        default=None,
+    )
 
 
 def _records(path: Path) -> tuple[list[dict[str, object]], LocalSourceRevision]:
@@ -1663,6 +1675,7 @@ def _project_turn(
         request_truncated=request.truncated if request.value else False,
         response_truncated=response.truncated if response.value else False,
         progress_redacted=progress,
+        peak_input_context_tokens=raw.peak_input_context_tokens,
     ), source_turn_id
 
 

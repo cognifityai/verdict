@@ -160,6 +160,8 @@ A selected day, session, run, turn, tool event, model call, or supported span ca
 ## Bring in existing evidence
 
 - **Claude Code and Codex:** Preview and approve local history paths in **Settings > Data Sources**. The import is read-only against source files and does not replay commands. These histories can show sessions, turns, tools, and source-reported usage, but coverage differs from directly captured application agents and genuine provider calls.
+  In a Claude Code run, expand a turn to see the largest recorded model-call
+  input beside its request when the history reports all three input components.
 - **Other telemetry:** `verdict-import --help` lists supported local and hosted sources. Imported model-call traces remain distinct from native agent turns. See [telemetry import](docs/ONBOARDING.md#4-import-telemetry-you-already-collect).
 - **Conversations:** `agent_run(..., session_id=...)` groups an instrumented application's turns into an agent session. Separately, the text-only voice export importer can store a bounded, redacted conversation snapshot alongside eligible reply traces. Evaluator Lab can grade eligible snapshots; Monitor can show descriptive historical comparisons of those grades. These are not prospective conversation alerts, and generic application conversations are not automatically reconstructed from model calls. See [voice import and conversation assessment](docs/ONBOARDING.md#4-import-telemetry-you-already-collect) and the [source format](examples/telemetry/README.md).
 

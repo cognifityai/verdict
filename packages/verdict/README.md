@@ -79,7 +79,8 @@ For more event helpers and imports, read the
 
 - **Home and Investigation** show source-reported tokens, captured runs, and
   recorded issues. A finding links to the affected run or event. Missing
-  usage or source coverage remains visible.
+  usage or source coverage remains visible. Expanded Claude Code turns show
+  the largest recorded model-call input alongside the request when available.
 - **Suggested setup** proposes checks supported by the connected evidence.
   Run a local check once and review it before saving a recurring plan.
 - **Evaluation** combines key-free deterministic checks with optional,

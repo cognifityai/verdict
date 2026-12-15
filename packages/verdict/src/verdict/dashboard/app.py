@@ -1690,6 +1690,10 @@ def build_agent_run_detail(
                     "reasoningOutputTokens": turn.reasoning_output_tokens,
                     "totalTokens": turn.total_tokens,
                     "basis": turn.token_usage_basis,
+                    **(
+                        {"peakInputContextTokens": turn.peak_input_context_tokens}
+                        if turn.peak_input_context_tokens is not None else {}
+                    ),
                 },
             } for turn in shown_turns],
             "turnPage": {

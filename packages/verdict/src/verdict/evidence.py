@@ -29,6 +29,8 @@ _MAX_ATTRIBUTES_JSON_BYTES = 16_384
 _MAX_BUNDLE_JSON_BYTES = 4_194_304
 # The V1 analysis read contract cannot accept a larger canonical run.
 AGENT_RUN_READ_MAX_TURNS = 1_000
+# The dashboard receives this count as a JSON number.
+MAX_PEAK_INPUT_CONTEXT_TOKENS = 2**53 - 1
 _TOKEN_USAGE_BASES = frozenset({"codex_turn_delta", "claude_provider_response_sum"})
 _TURN_TOKEN_FIELDS = (
     "input_tokens",
@@ -387,6 +389,7 @@ class AgentTurn:
     request_truncated: bool = False
     response_truncated: bool = False
     progress_redacted: str | None = None
+    peak_input_context_tokens: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         for name in ("turn_id", "run_id"):
@@ -442,6 +445,13 @@ class AgentTurn:
             raise ValueError("token usage basis is required for captured token counts")
         if not has_usage and self.token_usage_basis is not None:
             raise ValueError("token usage basis requires at least one token count")
+        peak = self.peak_input_context_tokens
+        if peak is not None and (
+            self.token_usage_basis != "claude_provider_response_sum"
+            or type(peak) is not int
+            or not 0 <= peak <= MAX_PEAK_INPUT_CONTEXT_TOKENS
+        ):
+            raise ValueError("peak input context requires a valid Claude Code token count")
         for state_name, content_name, truncated_name in (
             ("request_state", "user_request_redacted", "request_truncated"),
             ("response_state", "final_response_redacted", "response_truncated"),
@@ -675,7 +685,7 @@ def _agent_capture_to_json(capture: AgentRunBundle | AgentCaptureBatch) -> str:
     }
     for turn in sorted(capture.turns, key=lambda item: (item.sequence, item.turn_id)):
         turn_payload = asdict(turn)
-        for name in (*_TURN_TOKEN_FIELDS, "token_usage_basis"):
+        for name in (*_TURN_TOKEN_FIELDS, "token_usage_basis", "peak_input_context_tokens"):
             if turn_payload[name] is None:
                 turn_payload.pop(name)
         for name in ("request_truncated", "response_truncated"):
@@ -818,6 +828,7 @@ def _agent_capture_from_json(
         "request_truncated",
         "response_truncated",
         "progress_redacted",
+        "peak_input_context_tokens",
     }
     event_fields = {
         "event_id",
@@ -895,6 +906,7 @@ def _agent_capture_from_json(
                 request_truncated=item.get("request_truncated", False),
                 response_truncated=item.get("response_truncated", False),
                 progress_redacted=item.get("progress_redacted"),
+                peak_input_context_tokens=item.get("peak_input_context_tokens"),
             )
             for item in turn_data
             if isinstance(item, dict)

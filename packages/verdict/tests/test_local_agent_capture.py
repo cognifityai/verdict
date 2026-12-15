@@ -2569,6 +2569,81 @@ def test_claude_rescan_reconciles_legacy_truncate_then_redact_boundary(
         storage.close()
 
 
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_claude_peak_call_input_context_reaches_the_turn_on_any_event_page(
+    tmp_path: Path, backend: str,
+) -> None:
+    root = tmp_path / "claude"
+    records = _claude_records()
+    records[0]["message"]["content"] = "Check the build for tester@example.com"
+    for record in records[1:4]:
+        record["message"]["usage"]["output_tokens"] = 300
+    records[5]["message"]["usage"] = {"input_tokens": 18, "cache_read_input_tokens": 30}
+    records[6]["message"]["usage"] = {"cache_creation_input_tokens": 6, "output_tokens": 5}
+    records[7]["message"]["usage"] = {}
+    _write_jsonl(root / "session.jsonl", records)
+
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            storage_url = stack.enter_context(isolated_test_dsn(dsn))
+            storage = PostgresStorage(storage_url)
+        else:
+            storage_url = str(tmp_path / "verdict.db")
+            storage = SQLiteStorage(storage_url)
+        stack.callback(storage.close)
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+        route = f"/api/runs/{bundle.run.run_id}"
+        with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
+            first = client.get(route, params={"event_limit": 1})
+            assert first.status_code == 200
+            assert first.json()["page"]["truncated"]
+            [turn] = first.json()["turns"]
+            assert turn["request"] == "Check the build for <EMAIL>"
+            assert turn["tokenUsage"]["totalTokens"] == 395
+            assert turn["tokenUsage"]["peakInputContextTokens"] == 54
+            later = client.get(route, params={"event_limit": 1, "event_offset": 2})
+            assert later.status_code == 200
+            assert later.json()["turns"] == first.json()["turns"]
+        with TestClient(create_app(storage=storage_url, tenant_id="separate-tenant")) as client:
+            assert client.get(route).status_code == 404
+
+
+@pytest.mark.parametrize(("input_usage", "expected"), [
+    ({"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, None),
+    ({"input_tokens": 7, "cache_creation_input_tokens": 0}, None),
+    ({"input_tokens": 7, "cache_read_input_tokens": 0}, None),
+    ({"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, 0),
+    ({"input_tokens": 7, "cache_read_input_tokens": True, "cache_creation_input_tokens": 0}, None),
+    ({
+        "input_tokens": 2**53 - 1, "cache_read_input_tokens": 1,
+        "cache_creation_input_tokens": 0,
+    }, None),
+])
+def test_claude_peak_call_input_context_requires_usable_reported_counts(
+    tmp_path: Path, input_usage: dict[str, int], expected: int | None,
+) -> None:
+    records = _claude_records()[:2]
+    records[1]["message"]["usage"] = input_usage
+    root = tmp_path / "claude"
+    _write_jsonl(root / "session.jsonl", records)
+    storage = InMemoryStorage()
+    assert capture_local_agents(
+        storage, tenant_id="local", claude_root=root, capture_content=False,
+    ).stored == 1
+    [bundle] = storage.list_agent_run_bundles("local")
+    [turn] = bundle.turns
+    assert turn.peak_input_context_tokens == expected
+    assert turn.user_request_redacted is None
+
+
 def test_claude_split_response_can_complete_trace_usage_on_a_later_row(
     tmp_path: Path,
 ) -> None:
