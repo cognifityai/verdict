@@ -2700,6 +2700,41 @@ def test_claude_peak_call_input_context_requires_one_source_owner(
     assert turn.peak_input_context_tokens is None
 
 
+@pytest.mark.parametrize(("member", "ambiguous"), [
+    ('"type": "user"', '"type": "user", "type": "assistant"'),
+    ('"type": "user"', '"type": "assistant", "type": "user"'),
+    ('"isMeta": false', '"isMeta": false, "isMeta": true'),
+    ('"isMeta": false', '"isMeta": true, "isMeta": false'),
+    ('"type": "text"', '"type": "text", "type": "tool_result"'),
+    ('"kind": "human"', '"kind": "task_notification", "kind": "human"'),
+])
+def test_claude_peak_call_input_context_requires_unambiguous_request_boundaries(
+    tmp_path: Path, member: str, ambiguous: str,
+) -> None:
+    records = _claude_records()
+    request = {
+        **records[0], "uuid": "user-2", "timestamp": "2026-08-30T11:01:00Z",
+        "isMeta": False, "origin": {"kind": "human"},
+        "message": {"content": [{"type": "text", "text": "Another request"}]},
+    }
+    response = {
+        **records[-1], "uuid": "assistant-3", "timestamp": "2026-08-30T11:01:01Z",
+        "message": {**records[-1]["message"], "id": "msg-3"},
+    }
+    source = json.dumps(request)
+    assert source.count(member) == 1
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, records)
+    with path.open("a") as history:
+        history.write(source.replace(member, ambiguous, 1) + "\n")
+        history.write(json.dumps(response) + "\n")
+    storage = InMemoryStorage()
+    assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
+    [bundle] = storage.list_agent_run_bundles("local")
+    assert bundle.turns
+    assert all(turn.peak_input_context_tokens is None for turn in bundle.turns)
+
+
 def test_claude_split_response_can_complete_trace_usage_on_a_later_row(
     tmp_path: Path,
 ) -> None:

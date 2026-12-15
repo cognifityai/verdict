@@ -1229,15 +1229,21 @@ def _claude_has_one_turn_owner(
 ) -> bool:
     expect_sidechain = sidechain_id is not None
     for row in records:
+        if isinstance(row, _AmbiguousHistoryObject):
+            return False
         row_type = row.get("type")
         message = row.get("message")
         if (row_type not in ("user", "assistant") or row.get("isMeta") is True
                 or not isinstance(message, dict)):
             continue
-        if row_type == "user" and (
-            isinstance(row, _AmbiguousHistoryObject) or isinstance(message, _AmbiguousHistoryObject)
-        ):
-            return False
+        if row_type == "user":
+            content = message.get("content")
+            routing = (message, row.get("origin"), row.get("turnOrigin"))
+            if any(isinstance(item, _AmbiguousHistoryObject) for item in routing) or (
+                isinstance(content, list)
+                and any(isinstance(block, _AmbiguousHistoryObject) for block in content)
+            ):
+                return False
         session = row.get("sessionId")
         agent = row.get("agentId")
         sidechain = row.get("isSidechain")
