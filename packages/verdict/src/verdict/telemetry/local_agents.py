@@ -668,10 +668,9 @@ def _records(
                     partial_tail = True
                     break
                 raise ValueError("malformed_jsonl") from exc
-            mapped = _mapping(row)
-            if mapped is None:
+            if not isinstance(row, dict):
                 raise ValueError("malformed_record")
-            records.append(mapped)
+            records.append(row)
             prefix_digest.update(raw)
             prefix_bytes += len(raw)
     return records, LocalSourceRevision(
@@ -751,10 +750,9 @@ def _compressed_records(
                         row = json.loads(raw, object_pairs_hook=object_pairs_hook)
                     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                         raise ValueError("malformed_jsonl") from exc
-                    mapped = _mapping(row)
-                    if mapped is None:
+                    if not isinstance(row, dict):
                         raise ValueError("malformed_record")
-                    records.append(mapped)
+                    records.append(row)
         except zstandard.ZstdError as exc:
             raise ValueError("invalid_compressed_history") from exc
         while source.read(1024 * 1024):
@@ -1226,6 +1224,30 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
     )
 
 
+def _claude_has_one_turn_owner(
+    records: list[dict[str, object]], *, root_session_id: str, sidechain_id: str | None,
+) -> bool:
+    expect_sidechain = sidechain_id is not None
+    for row in records:
+        row_type = row.get("type")
+        message = row.get("message")
+        if (row_type not in ("user", "assistant") or row.get("isMeta") is True
+                or not isinstance(message, dict)):
+            continue
+        if row_type == "user" and (
+            isinstance(row, _AmbiguousHistoryObject) or isinstance(message, _AmbiguousHistoryObject)
+        ):
+            return False
+        session = row.get("sessionId")
+        agent = row.get("agentId")
+        sidechain = row.get("isSidechain")
+        if ((session is not None and session != root_session_id)
+                or (agent is not None and agent != sidechain_id)
+                or (sidechain is not None and sidechain is not expect_sidechain)):
+            return False
+    return True
+
+
 def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
     records, revision = _records(path, object_pairs_hook=_history_object)
     session_id = ""
@@ -1238,11 +1260,11 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
     tool_names: dict[str, str] = {}
     seen_tool_calls: set[str] = set()
     for row in records:
-        if row.get("isMeta") is True or row.get("type") not in {"user", "assistant"}:
+        if row.get("isMeta") is True or row.get("type") not in ("user", "assistant"):
             continue
-        message = _mapping(row.get("message"))
+        message = row.get("message")
         occurred_at = _time(row.get("timestamp"))
-        if message is None:
+        if not isinstance(message, dict):
             continue
         if not session_id and isinstance(row.get("sessionId"), str):
             root_session_id = str(row["sessionId"])
@@ -1423,14 +1445,21 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         turns.append(active)
     if not session_id:
         raise ValueError("unsupported_history")
-    response_owners = Counter(
-        response_id
-        for turn in turns
-        for response_id in turn.claude_usage_by_response_id.keys() | turn.claude_invalid_response_ids
-    )
     for turn in turns:
         _finalize_claude_usage(turn)
-        turn.peak_input_context_tokens = _claude_peak_input_context(turn, response_owners)
+    if _claude_has_one_turn_owner(
+        records, root_session_id=parent_session_id or session_id,
+        sidechain_id=session_id if parent_session_id else None,
+    ):
+        response_owners = Counter(
+            response_id
+            for turn in turns
+            for response_id in (
+                turn.claude_usage_by_response_id.keys() | turn.claude_invalid_response_ids
+            )
+        )
+        for turn in turns:
+            turn.peak_input_context_tokens = _claude_peak_input_context(turn, response_owners)
     return _ParsedHistory(
         session_id, version, turns, parent_session_id, parent_session_id or session_id,
         revision.complete_prefix_bytes, revision.complete_prefix_sha256,

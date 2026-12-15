@@ -205,7 +205,7 @@ _EVALUABLE_LOCAL_TURN = (
 # Bump this marker whenever _SCHEMA or the startup migrations below change.
 # It is committed with those changes so an already-current process restart
 # does not take DDL locks against active evidence writers.
-_SCHEMA_REVISION = "schema_2026_11_02_turn_progress"
+_SCHEMA_REVISION = "schema_2026_12_15_claude_input_context"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_snapshots (

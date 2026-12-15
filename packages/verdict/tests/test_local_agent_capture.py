@@ -2657,29 +2657,47 @@ def test_claude_peak_call_input_context_requires_usable_reported_counts(
     assert turn.user_request_redacted is None
 
 
-@pytest.mark.parametrize("client_notice", [False, True])
+@pytest.mark.parametrize("duplicate_member", [
+    "cache_read_input_tokens", "usage", "message", None,
+])
 def test_claude_peak_call_input_context_omits_ambiguous_or_synthetic_evidence(
-    tmp_path: Path, client_notice: bool,
+    tmp_path: Path, duplicate_member: str | None,
 ) -> None:
-    records = _claude_records()[:2]
-    if client_notice:
-        records[1]["isApiErrorMessage"] = True
-        records[1]["message"]["model"] = "<synthetic>"
-        records[1]["message"]["usage"] = dict.fromkeys(records[1]["message"]["usage"], 0)
-    root = tmp_path / "claude"
-    path = root / "session.jsonl"
-    _write_jsonl(path, records)
-    if not client_notice:
-        fixture = path.read_text()
-        assert fixture.count('"cache_read_input_tokens": 20') == 1
-        path.write_text(fixture.replace(
-            '"cache_read_input_tokens": 20',
-            '"cache_read_input_tokens": 20, "cache_read_input_tokens": 21',
-        ))
+    request, response = _claude_records()[:2]
+    if duplicate_member is None:
+        response["isApiErrorMessage"] = True
+        response["message"]["model"] = "<synthetic>"
+        response["message"]["usage"] = dict.fromkeys(response["message"]["usage"], 0)
+    source = json.dumps(response)
+    if duplicate_member is not None:
+        member = f'"{duplicate_member}": '
+        assert source.count(member) == 1
+        duplicate_value = "21" if duplicate_member == "cache_read_input_tokens" else "{}"
+        source = source.replace(member, f"{member}{duplicate_value}, {member}", 1)
+    (tmp_path / "session.jsonl").write_text(f"{json.dumps(request)}\n{source}\n")
     storage = InMemoryStorage()
-    assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+    assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
     [bundle] = storage.list_agent_run_bundles("local")
     assert bundle.turns[0].peak_input_context_tokens is None
+
+
+@pytest.mark.parametrize(("record_index", "other_owner"), [
+    (1, {"sessionId": "different-session"}),
+    (5, {"isSidechain": True, "agentId": "different-agent"}),
+    (0, {"sessionId": "foreign-user-session"}),
+])
+def test_claude_peak_call_input_context_requires_one_source_owner(
+    tmp_path: Path, record_index: int, other_owner: dict[str, object],
+) -> None:
+    records = _claude_records()
+    records[record_index].update(other_owner)
+    _write_jsonl(tmp_path / "session.jsonl", records)
+    storage = InMemoryStorage()
+    assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
+    [bundle] = storage.list_agent_run_bundles("local")
+    [turn] = bundle.turns
+    assert turn.total_tokens == 98
+    assert turn.peak_input_context_tokens is None
 
 
 def test_claude_split_response_can_complete_trace_usage_on_a_later_row(

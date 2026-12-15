@@ -1835,6 +1835,29 @@ def test_live_postgres_monitor_order_does_not_depend_on_timestamp_or_hash():
         )
 
 
+def test_live_postgres_adds_peak_input_context_to_the_published_turn_schema():
+    with isolated_test_dsn(DSN) as scoped_dsn:
+        storage = PostgresStorage(scoped_dsn, min_pool=1, max_pool=2)
+        try:
+            storage._exec("ALTER TABLE agent_turns DROP COLUMN peak_input_context_tokens", ())
+            storage._exec(
+                "DELETE FROM verdict_schema_migrations WHERE name=%s",
+                (_SCHEMA_REVISION,),
+            )
+            storage._exec(
+                "INSERT INTO verdict_schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING",
+                ("schema_2026_11_02_turn_progress",),
+            )
+        finally:
+            storage.close()
+
+        upgraded = PostgresStorage(scoped_dsn, min_pool=1, max_pool=2)
+        try:
+            assert upgraded._fetchall("SELECT peak_input_context_tokens FROM agent_turns", ()) == []
+        finally:
+            upgraded.close()
+
+
 def test_live_postgres_backfills_monitor_write_order_on_upgrade():
     suffix = uuid4().hex
     policy = MonitorPolicy(
