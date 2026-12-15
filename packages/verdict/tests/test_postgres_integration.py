@@ -862,8 +862,8 @@ def test_live_postgres_adds_progress_column_to_pre_progress_schema():
         with psycopg.connect(scoped_dsn, autocommit=True) as connection:
             connection.execute("ALTER TABLE agent_turns DROP COLUMN progress_redacted")
             connection.execute(
-                "DELETE FROM verdict_schema_migrations "
-                "WHERE name='schema_2026_11_02_turn_progress'"
+                "DELETE FROM verdict_schema_migrations WHERE name=%s",
+                (_SCHEMA_REVISION,),
             )
 
         reopened = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)
