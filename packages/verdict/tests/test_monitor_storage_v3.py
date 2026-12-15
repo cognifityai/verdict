@@ -1,3 +1,4 @@
+
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Thread
@@ -15,6 +16,8 @@ from verdict.monitoring import (
 )
 from verdict.schema import DimensionScore, Judgment, JudgmentStatus, Trace, Verdict
 from verdict.storage import BufferedStorage, InMemoryStorage, SQLiteStorage
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 NOW = datetime(2026, 8, 31, tzinfo=timezone.utc)
 
@@ -401,26 +404,26 @@ def test_latest_evaluator_judgments_are_tenant_scoped_and_completion_is_absorbin
     fingerprint = "a" * 64
     for trace_id, tenant in (("local", "tenant-a"), ("foreign", "tenant-b")):
         storage.insert_trace(Trace(trace_id=trace_id, tenant_id=tenant, started_at=NOW))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="old", trace_id="local", created_at=NOW,
         evaluator_provider="anthropic", judge_models=["judge"],
         evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
         dimensions=[DimensionScore("quality", Verdict.PASS)],
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="new", trace_id="local", created_at=NOW + timedelta(seconds=1),
         evaluator_provider="anthropic", judge_models=["judge"],
         evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
         status=JudgmentStatus.ERROR, error="latest attempt failed",
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="other-evaluator", trace_id="local",
         created_at=NOW + timedelta(seconds=2), evaluator_provider="anthropic",
         judge_models=["other"], evaluator_fingerprint="b" * 64,
         expected_dimensions=["quality"],
         dimensions=[DimensionScore("quality", Verdict.FAIL)],
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="foreign-tenant", trace_id="foreign",
         created_at=NOW + timedelta(seconds=3), evaluator_provider="anthropic",
         judge_models=["judge"], evaluator_fingerprint=fingerprint,

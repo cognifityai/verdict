@@ -61,6 +61,7 @@ import queue
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -330,10 +331,10 @@ class BufferedStorage:
     # ======================================================================
 
     def insert_trace(self, trace: Trace) -> None:
-        self._enqueue(self._inner.insert_trace, trace)
+        self._enqueue(self._inner.insert_trace, deepcopy(trace))
 
     def insert_judgment(self, judgment: Judgment) -> None:
-        self._enqueue(self._inner.insert_judgment, judgment)
+        self._enqueue(self._inner.insert_judgment, deepcopy(judgment))
 
     def insert_evaluator_health(self, record: EvaluatorHealthRecord) -> None:
         self._enqueue(self._inner.insert_evaluator_health, replace(record))
@@ -682,8 +683,10 @@ class BufferedStorage:
         trace_id: str,
         *,
         limit: int = 100,
+        include_stale: bool = False,
     ) -> list[Judgment]:
-        return self._read(self._inner.list_judgments_for_trace, trace_id, limit=limit)
+        return self._read(self._inner.list_judgments_for_trace, trace_id,
+                          limit=limit, include_stale=include_stale)
 
     def list_latest_judgments_for_evaluator(
         self,

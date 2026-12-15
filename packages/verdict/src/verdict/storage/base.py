@@ -341,6 +341,7 @@ class Storage(Protocol):
         trace_id: str,
         *,
         limit: int = 100,
+        include_stale: bool = False,
     ) -> list[Judgment]: ...
 
     def list_latest_judgments_for_evaluator(

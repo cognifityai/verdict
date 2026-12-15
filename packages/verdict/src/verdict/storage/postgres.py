@@ -179,6 +179,7 @@ from verdict.storage.turn_tool_evidence import (
     read_turn_evidence_batch,
     tool_origin_aggregate_sql,
 )
+from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
 
 
 def _trace_tenant_clause(requested: str, column: str = "tenant_id") -> str:
@@ -206,7 +207,7 @@ _EVALUABLE_LOCAL_TURN = (
 # Bump this marker whenever _SCHEMA or the startup migrations below change.
 # It is committed with those changes so an already-current process restart
 # does not take DDL locks against active evidence writers.
-_SCHEMA_REVISION = "schema_2026_11_02_turn_progress"
+_SCHEMA_REVISION = "schema_trace_evaluation_evidence_v2"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_snapshots (
@@ -956,6 +957,7 @@ class PostgresStorage:
                         (_SCHEMA_REVISION,),
                     )
                     if cur.fetchone() is not None:
+                        self._backfill_trace_evaluation(cur)
                         return
                 cur.execute(_SCHEMA)
                 cur.execute(
@@ -997,11 +999,12 @@ class PostgresStorage:
                     ("local_recent_evidence_fingerprint", "TEXT"),
                 ]:
                     cur.execute(f"ALTER TABLE judgments ADD COLUMN IF NOT EXISTS {col} {ddl}")
+                cur.execute("ALTER TABLE traces ADD COLUMN IF NOT EXISTS evaluation_fingerprint TEXT")
+                self._backfill_trace_evaluation(cur)
                 cur.execute(
-                    "CREATE OR REPLACE VIEW current_judgments AS "
-                    "SELECT j.* FROM judgments j LEFT JOIN local_recent_trace_evidence r "
-                    "ON r.trace_id=j.trace_id WHERE r.trace_id IS NULL OR "
-                    "j.local_recent_evidence_fingerprint=r.evidence_fingerprint"
+                    "CREATE OR REPLACE VIEW current_judgments AS SELECT j.* FROM judgments j "
+                    "JOIN traces t ON t.trace_id=j.trace_id "
+                    "WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint"
                 )
                 for col, ddl in [
                     ("tenant_id", "TEXT"),
@@ -1016,6 +1019,19 @@ class PostgresStorage:
                     cur.execute(
                         f"ALTER TABLE evaluator_health ADD COLUMN IF NOT EXISTS {col} {ddl}"
                     )
+                cur.execute("""CREATE OR REPLACE FUNCTION invalidate_trace_evaluation()
+                    RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                    IF NEW.evaluation_fingerprint IS NOT DISTINCT FROM OLD.evaluation_fingerprint
+                        AND ROW(NEW.prompt_redacted,NEW.response_redacted,NEW.error,
+                            NEW.ended_at IS NULL,COALESCE(NULLIF(NEW.tenant_id,''),'__verdict_local__'))
+                        IS DISTINCT FROM ROW(OLD.prompt_redacted,OLD.response_redacted,OLD.error,
+                            OLD.ended_at IS NULL,COALESCE(NULLIF(OLD.tenant_id,''),'__verdict_local__'))
+                    THEN NEW.evaluation_fingerprint := NULL; END IF; RETURN NEW; END $$""")
+                cur.execute("DROP TRIGGER IF EXISTS invalidate_trace_evaluation ON traces")
+                cur.execute("""CREATE TRIGGER invalidate_trace_evaluation BEFORE UPDATE ON traces
+                    FOR EACH ROW EXECUTE FUNCTION invalidate_trace_evaluation()""")
+                cur.execute("INSERT INTO verdict_schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING",
+                            ("schema_2026_11_02_turn_progress",))
                 cur.execute("ALTER TABLE traces ADD COLUMN IF NOT EXISTS parent_span_id TEXT")
                 for col, ddl in [
                     ("analysis_started_at_us", "BIGINT"),
@@ -1098,6 +1114,29 @@ class PostgresStorage:
             self._pool.close()
             raise RuntimeError(LEGACY_AGENT_WRITER_ERROR)
 
+    @staticmethod
+    def _backfill_trace_evaluation(cur) -> None:
+        last_trace_id = None
+        while True:
+            after = "" if last_trace_id is None else "AND trace_id>%s "
+            cur.execute(
+                "SELECT trace_id,tenant_id,prompt_redacted,response_redacted,error,ended_at "
+                "FROM traces WHERE evaluation_fingerprint IS NULL " +
+                after + "ORDER BY trace_id LIMIT 256 FOR UPDATE",
+                () if last_trace_id is None else (last_trace_id,),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                return
+            cur.executemany(
+                "UPDATE traces SET evaluation_fingerprint=%s WHERE trace_id=%s",
+                [(trace_evaluation_fingerprint(Trace(
+                    trace_id=row[0], tenant_id=row[1], prompt_redacted=row[2],
+                    response_redacted=row[3], error=row[4], ended_at=row[5],
+                )), row[0]) for row in rows],
+            )
+            last_trace_id = rows[-1][0]
+
     # -- helpers ----------------------------------------------------------
 
     @staticmethod
@@ -1139,7 +1178,7 @@ class PostgresStorage:
         tenant_id, session_id, user_id_hash, cluster_id, tags, cost_usd,
         analysis_started_at_us, analysis_started_at_state,
         analysis_raw_messages_utf8_bytes, analysis_raw_messages_state,
-        service_name, environment"""
+        service_name, environment, evaluation_fingerprint"""
 
     def _insert_trace_cursor(self, cur, trace: Trace) -> None:
         # Only the fixed, class-owned column list is interpolated; every trace
@@ -1147,7 +1186,7 @@ class PostgresStorage:
         sql = (
             f"INSERT INTO traces ({self._TRACE_COLUMNS}) VALUES ("  # nosec B608
             "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,"
-            "%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) "
+            "%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (trace_id) DO UPDATE SET "
             "ended_at = EXCLUDED.ended_at, "
             "response_model = EXCLUDED.response_model, "
@@ -1160,7 +1199,8 @@ class PostgresStorage:
             "response_redacted = EXCLUDED.response_redacted, "
             "parent_span_id = COALESCE(EXCLUDED.parent_span_id, traces.parent_span_id), "
             "cluster_id = COALESCE(EXCLUDED.cluster_id, traces.cluster_id), "
-            "cost_usd = EXCLUDED.cost_usd "
+            "cost_usd = EXCLUDED.cost_usd, "
+            "evaluation_fingerprint = EXCLUDED.evaluation_fingerprint "
             "WHERE COALESCE(NULLIF(traces.tenant_id,''),'__verdict_local__') = "
             "COALESCE(NULLIF(EXCLUDED.tenant_id,''),'__verdict_local__')"
         )
@@ -1197,6 +1237,7 @@ class PostgresStorage:
                 trace.analysis_raw_messages_state,
                 trace.service_name,
                 trace.environment,
+                trace_evaluation_fingerprint(trace),
             ),
         )
         if cur.rowcount != 1:
@@ -3956,9 +3997,23 @@ class PostgresStorage:
         trace_id: str,
         *,
         limit: int = 100,
+        include_stale: bool = False,
     ) -> list[Judgment]:
         if not isinstance(trace_id, str) or not trace_id or not 1 <= limit <= 10_000:
             raise ValueError("invalid trace judgment query")
+        if include_stale:
+            owner = self.trace_owner(trace_id)
+            if owner is None:
+                return []
+            rows = self._fetchall(
+                f"SELECT {self._JUDGMENT_COLUMNS} FROM judgments j "  # nosec B608
+                "JOIN traces t ON t.trace_id=j.trace_id "
+                "WHERE j.trace_id=%s AND j.local_recent_evidence_fingerprint LIKE %s "
+                "AND COALESCE(NULLIF(t.tenant_id,''),'__verdict_local__')=%s "
+                "ORDER BY j.created_at DESC, j.judgment_id DESC LIMIT %s",
+                (trace_id, trace_evaluation_owner_prefix(owner) + "%", owner, limit),
+            )
+            return [self._row_to_judgment(row) for row in rows]
         rows = self._fetchall(
             f"SELECT {self._JUDGMENT_COLUMNS} FROM current_judgments j "  # nosec B608
             "WHERE j.trace_id=%s ORDER BY j.created_at DESC, j.judgment_id DESC LIMIT %s",

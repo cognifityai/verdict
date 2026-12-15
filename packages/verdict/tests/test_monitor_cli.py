@@ -1,3 +1,4 @@
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -11,6 +12,8 @@ from verdict.monitoring import (
 )
 from verdict.schema import DimensionScore, Judgment, Trace, Verdict
 from verdict.storage import SQLiteStorage
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 
 def test_monitor_cli_runs_one_idempotent_durable_cycle(tmp_path, capsys) -> None:
@@ -26,7 +29,7 @@ def test_monitor_cli_runs_one_idempotent_durable_cycle(tmp_path, capsys) -> None
             provider="openai", request_model="model",
             prompt_redacted="request", response_redacted="ok",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace_id, evaluator_fingerprint=fingerprint,
             evaluator_provider="anthropic", judge_models=["judge"],
             expected_dimensions=["quality"],
@@ -64,7 +67,7 @@ def test_monitor_cli_runs_one_idempotent_durable_cycle(tmp_path, capsys) -> None
             provider="openai", request_model="model",
             prompt_redacted="request", response_redacted="ok",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace_id, evaluator_fingerprint=fingerprint,
             evaluator_provider="anthropic", judge_models=["judge"],
             expected_dimensions=["quality"],

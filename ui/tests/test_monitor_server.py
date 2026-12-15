@@ -1,3 +1,4 @@
+
 import asyncio
 import sqlite3
 from dataclasses import replace
@@ -53,6 +54,8 @@ from verdict.schema import (
 from verdict.storage import SQLiteStorage
 from verdict_eval.cluster_registry import ClusterRegistryService
 from verdict_eval.clustering_strategies import FitConfig
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -148,7 +151,7 @@ def _insert_traces(
 def _insert_quality_judgments(path, trace_ids, fingerprint, verdict):
     storage = SQLiteStorage(str(path))
     for trace_id in trace_ids:
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"judgment-{trace_id}-{verdict.value}", trace_id=trace_id,
             evaluator_provider="openai", judge_models=["judge"],
             evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
@@ -1460,7 +1463,7 @@ def test_monitor_compares_existing_judgments_without_mixing_evaluators_or_tenant
     for index in range(20):
         trace_id = f"trace-{index:03d}"
         if index != 19:
-            storage.insert_judgment(Judgment(
+            insert_current_judgment(storage, Judgment(
                 judgment_id=f"selected-{index:03d}", trace_id=trace_id,
                 evaluator_provider="anthropic", judge_models=["judge"],
                 evaluator_fingerprint=selected, expected_dimensions=["quality"],
@@ -1473,7 +1476,7 @@ def test_monitor_compares_existing_judgments_without_mixing_evaluators_or_tenant
                 )]),
                 status=JudgmentStatus.COMPLETED,
             ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"other-{index:03d}", trace_id=trace_id,
             evaluator_provider="anthropic", judge_models=["other"],
             evaluator_fingerprint="b" * 64, expected_dimensions=["quality"],
@@ -1640,7 +1643,7 @@ def test_active_monitor_uses_approved_judgment_facts_after_rejudge_and_delete(tm
                 prompt_redacted="request", response_redacted="ok",
             )
         )
-        storage.insert_judgment(
+        insert_current_judgment(storage,
             Judgment(
                 judgment_id=f"approved-{index}",
                 trace_id=trace_id,
@@ -1690,7 +1693,7 @@ def test_active_monitor_uses_approved_judgment_facts_after_rejudge_and_delete(tm
     storage = SQLiteStorage(str(database))
     storage.delete_trace("trace-000")
     for index in range(1, 10):
-        storage.insert_judgment(
+        insert_current_judgment(storage,
             Judgment(
                 judgment_id=f"later-{index}",
                 trace_id=f"trace-{index:03d}",
@@ -1713,7 +1716,7 @@ def test_active_monitor_uses_approved_judgment_facts_after_rejudge_and_delete(tm
                 prompt_redacted="request", response_redacted="ok",
             )
         )
-        storage.insert_judgment(
+        insert_current_judgment(storage,
             Judgment(
                 judgment_id=f"current-{index}",
                 trace_id=trace_id,

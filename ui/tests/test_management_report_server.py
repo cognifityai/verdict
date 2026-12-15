@@ -1,3 +1,4 @@
+
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -9,6 +10,8 @@ from verdict.monitor_inputs import load_monitor_units
 from verdict.monitoring import MonitorPolicy
 from verdict.schema import DimensionScore, Judgment, Trace, Verdict
 from verdict.storage import SQLiteStorage
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 
 def _trace(
@@ -78,7 +81,7 @@ def test_local_eligible_count_matches_monitor_scope_for_empty_tenant_legacy_trac
     assert local["meta"]["totalTraces"] == 3
     units = load_monitor_units(storage, MonitorPolicy("synthetic", "__verdict_local__:application:trace"),
                                tenant_id="__verdict_local__")
-    assert local["meta"]["monitorEligibleCalls"] == len(units) == 2
+    assert local["meta"]["monitorEligibleCalls"] == len(units) == 3
     storage.close()
 
 
@@ -432,7 +435,7 @@ def test_management_report_period_filters_every_aggregate(tmp_path, monkeypatch)
     ):
         storage.insert_trace(_trace(trace_id, started_at, service_name=service))
     for trace_id in ("before", "first"):
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace_id,
             dimensions=[DimensionScore(name="quality", verdict=Verdict.PASS)],
         ))

@@ -43,6 +43,8 @@ from verdict.service import (
 )
 from verdict.storage import SQLiteStorage
 
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
 
 def _queue_test_analysis(
     storage_url: str, source_id: str, notification: dict[str, object], *,
@@ -778,7 +780,7 @@ def test_scheduled_monitor_uses_the_frozen_evaluator_and_dimensions(
                 prompt_redacted="request", response_redacted="ok",
             ended_at=now + timedelta(minutes=index, seconds=1),
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"judgment-{trace_id}", trace_id=trace_id,
             evaluator_provider="anthropic", judge_models=["judge"],
             evaluator_fingerprint=selected, expected_dimensions=["quality"],
@@ -825,7 +827,7 @@ def test_scheduled_monitor_uses_the_frozen_evaluator_and_dimensions(
                 ended_at=now + timedelta(hours=2, minutes=index, seconds=1),
                 prompt_redacted="request", response_redacted="ok",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"judgment-{trace_id}", trace_id=trace_id,
             evaluator_provider="anthropic", judge_models=["judge"],
             evaluator_fingerprint=selected, expected_dimensions=["quality"],

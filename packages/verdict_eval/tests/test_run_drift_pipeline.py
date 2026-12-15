@@ -26,6 +26,8 @@ from verdict_eval.clustering_strategies import FitConfig
 from verdict_eval.judge import DEFAULT_RUBRIC, Judge
 from verdict_eval.providers import FakeProvider
 
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
 
 def test_pipeline_defaults_to_semantic_clustering():
     args = build_parser().parse_args([])
@@ -36,13 +38,44 @@ def test_pipeline_defaults_to_semantic_clustering():
     assert args.capture_judge_telemetry is False
 
 
+def test_pipeline_rejudges_changed_evidence_and_preserves_history(tmp_path, capsys):
+    path = tmp_path / "updated-answer.db"
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    original = Trace(trace_id="mutable", started_at=now - timedelta(hours=1), ended_at=now,
+                     prompt_redacted="Give one example of a shape.", response_redacted="Triangle.",
+                     cluster_id="examples")
+    store = SQLiteStorage(str(path))
+    store.insert_trace(original)
+    store.close()
+    args = ["--storage", "sqlite:///" + str(path), "--judge-provider", "fake",
+            "--judge-model", "synthetic", "--embedder", "deterministic",
+            "--trust-existing-clusters", "--sampling", "uniform", "--sample-rate", "1",
+            "--as-of", now.isoformat()]
+    assert main(args) == 0
+    assert "Judging 1 traces" in capsys.readouterr().out
+    store = SQLiteStorage(str(path))
+    original.response_redacted = "Circle."
+    store.insert_trace(original)
+    store.close()
+    assert main(args) == 0
+    assert "Judging 1 traces" in capsys.readouterr().out
+    store = SQLiteStorage(str(path))
+    try:
+        assert len(store.list_judgments_for_trace("mutable")) == 1
+        assert len(store.list_judgments_for_trace("mutable", include_stale=True)) == 2
+    finally:
+        store.close()
+    assert main(args) == 0
+    assert "Judging 0 traces" in capsys.readouterr().out
+
+
 def test_pipeline_skips_historical_encoded_trace_before_judging(tmp_path, capsys):
     path = tmp_path / "historical-pipeline.db"
     now = datetime(2026, 8, 11, 12, tzinfo=timezone.utc)
     store = SQLiteStorage(str(path))
     for trace_id in ("safe", "historical"):
         store.insert_trace(Trace(
-            trace_id=trace_id, started_at=now - timedelta(hours=1),
+            trace_id=trace_id, started_at=now - timedelta(hours=1), ended_at=now - timedelta(hours=1),
             prompt_redacted="Synthetic question", response_redacted="Synthetic answer",
             cluster_id="c1",
         ))
@@ -96,9 +129,9 @@ def test_pipeline_rejects_disabled_shadow_registry_mode() -> None:
 
 
 def test_pipeline_excludes_judge_traces_from_target_workload() -> None:
-    agent = Trace(trace_id="agent", tags={"verdict.workload": "agent"})
-    judge = Trace(trace_id="judge", tags={"verdict.workload": "judge"})
-    custom = Trace(trace_id="custom", tags={"verdict.workload": "customer-specialist"})
+    agent = Trace(ended_at=datetime.now(timezone.utc), trace_id="agent", tags={"verdict.workload": "agent"})
+    judge = Trace(ended_at=datetime.now(timezone.utc), trace_id="judge", tags={"verdict.workload": "judge"})
+    custom = Trace(ended_at=datetime.now(timezone.utc), trace_id="custom", tags={"verdict.workload": "customer-specialist"})
 
     target, excluded = _exclude_internal_workloads([agent, judge, custom])
 
@@ -178,7 +211,7 @@ def test_real_pipeline_judges_without_replacing_legacy_drift_history(
         for i in range(40):
             trace = Trace(
                 trace_id=f"{period}-{i}",
-                started_at=started_at + timedelta(seconds=i),
+                started_at=started_at + timedelta(seconds=i), ended_at=started_at + timedelta(seconds=i),
                 provider="test",
                 request_model="test-model",
                 response_model="test-model",
@@ -411,7 +444,7 @@ def test_sqlite_local_traces_use_the_canonical_local_registry_scope(
 def test_pipeline_rejects_metadata_only_capture(tmp_path, monkeypatch, capsys):
     db_path = tmp_path / "metadata-only.db"
     storage = SQLiteStorage(str(db_path))
-    storage.insert_trace(Trace(provider="test", request_model="test-model"))
+    storage.insert_trace(Trace(ended_at=datetime.now(timezone.utc), provider="test", request_model="test-model"))
     storage.close()
 
     monkeypatch.setattr(
@@ -437,7 +470,7 @@ def test_pipeline_rejects_mixed_tenant_store(tmp_path, monkeypatch, capsys):
     storage = SQLiteStorage(str(db_path))
     for tenant in ("tenant-a", "tenant-b"):
         storage.insert_trace(
-            Trace(
+            Trace(ended_at=datetime.now(timezone.utc),
                 provider="test",
                 request_model="test-model",
                 prompt_redacted="A prompt",
@@ -475,7 +508,7 @@ def test_pipeline_keeps_judge_models_separate_and_uniform_reruns_do_not_duplicat
     storage = SQLiteStorage(str(db_path))
     trace = Trace(
         trace_id="current-1",
-        started_at=analysis_time - timedelta(hours=1),
+        started_at=analysis_time - timedelta(hours=1), ended_at=analysis_time - timedelta(hours=1),
         provider="test",
         request_model="test-model",
         prompt_redacted="Explain the refund policy.",
@@ -483,7 +516,7 @@ def test_pipeline_keeps_judge_models_separate_and_uniform_reruns_do_not_duplicat
         cluster_id="c1",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(
+    insert_current_judgment(storage,
         Judgment(
             trace_id=trace.trace_id,
             judge_models=["old-judge"],
@@ -556,7 +589,7 @@ def test_pipeline_retries_when_latest_attempt_for_current_evaluator_is_error(
     storage = SQLiteStorage(str(db_path))
     trace = Trace(
         trace_id="current-1",
-        started_at=analysis_time - timedelta(hours=1),
+        started_at=analysis_time - timedelta(hours=1), ended_at=analysis_time - timedelta(hours=1),
         provider="test",
         request_model="test-model",
         prompt_redacted="Explain the refund policy.",
@@ -564,7 +597,7 @@ def test_pipeline_retries_when_latest_attempt_for_current_evaluator_is_error(
         cluster_id="c1",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(
+    insert_current_judgment(storage,
         Judgment(
             judgment_id="completed-old",
             trace_id=trace.trace_id,
@@ -573,7 +606,7 @@ def test_pipeline_retries_when_latest_attempt_for_current_evaluator_is_error(
             **evaluator_identity,
         )
     )
-    storage.insert_judgment(
+    insert_current_judgment(storage,
         Judgment(
             judgment_id="error-new",
             trace_id=trace.trace_id,
@@ -628,7 +661,7 @@ def test_pipeline_rejects_cluster_ids_from_an_unrelated_registry(
     db_path = tmp_path / "incompatible-clusters.db"
     storage = SQLiteStorage(str(db_path))
     storage.insert_trace(
-        Trace(
+        Trace(ended_at=datetime.now(timezone.utc),
             provider="test",
             request_model="test-model",
             prompt_redacted="A prompt",
@@ -668,7 +701,7 @@ def test_trusted_external_clusters_require_every_judgeable_trace_to_be_assigned(
     db_path = tmp_path / "missing-external-cluster.db"
     storage = SQLiteStorage(str(db_path))
     storage.insert_trace(
-        Trace(
+        Trace(ended_at=datetime.now(timezone.utc),
             provider="test",
             request_model="test-model",
             prompt_redacted="A prompt",
@@ -714,7 +747,7 @@ def test_pipeline_persists_sentinel_health_separately_from_judgments(
     sentinel_path.write_text("\n".join(sentinel_rows))
     storage = SQLiteStorage(str(db_path))
     storage.insert_trace(
-        Trace(
+        Trace(ended_at=datetime.now(timezone.utc),
             provider="test",
             request_model="test-model",
             prompt_redacted="A production prompt",
@@ -781,7 +814,7 @@ def test_pipeline_stops_before_production_judging_when_sentinel_health_degraded(
     sentinel_path.write_text("\n".join(rows))
     storage = SQLiteStorage(str(db_path))
     storage.insert_trace(
-        Trace(
+        Trace(ended_at=datetime.now(timezone.utc),
             provider="test",
             request_model="test-model",
             prompt_redacted="A production prompt",

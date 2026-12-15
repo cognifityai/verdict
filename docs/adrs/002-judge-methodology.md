@@ -43,6 +43,13 @@ must describe one identity. Historical rows without complete fields stay
 labeled incomplete and are not combined with complete identities. The latest
 attempt per trace wins; a latest error is coverage failure and can be retried.
 
+Provider-call currency additionally binds the original owner and exact judged
+request/answer evidence. The storage-owned current-judgment projection excludes
+stale or unbound results from all current consumers while preserving history.
+This comparison replaces the earlier local-import-only freshness exception.
+Metadata not used by the judge does not invalidate a result. See
+[the evidence contract](../EVALUATION_RELIABILITY.md#current-provider-call-judgments).
+
 Dimensions marked as requiring retrieved context are omitted only when the
 caller explicitly enables context-dependent skipping. The effective rubric is
 the rubric shown at approval, sent to the provider, fingerprinted, and

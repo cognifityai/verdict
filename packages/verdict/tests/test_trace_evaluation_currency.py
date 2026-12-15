@@ -1,0 +1,233 @@
+"""Semantic evidence currency through native evaluation and real adapters."""
+
+import os
+import threading
+from contextlib import ExitStack
+from dataclasses import replace
+from datetime import datetime, timezone
+
+import pytest
+from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+from verdict.dashboard.evaluator_lab import execute_evaluation, preview_evaluation
+from verdict.schema import Judgment, Trace
+from verdict.storage import BufferedStorage, InMemoryStorage, PostgresStorage, SQLiteStorage
+from verdict.trace_facts import trace_evaluation_fingerprint
+from verdict_eval.providers import CompletionResponse
+
+
+@pytest.fixture(params=["memory", "sqlite", "postgres", "buffered-sqlite"])
+def store(request, tmp_path):
+    with ExitStack() as stack:
+        if request.param == "postgres":
+            dsn, reason = validate_test_dsn(
+                os.environ.get("VERDICT_TEST_POSTGRES_DSN"), allow_any_database=False,
+            )
+            if dsn is None:
+                pytest.skip(reason)
+            adapter = PostgresStorage(stack.enter_context(isolated_test_dsn(dsn)))
+        elif request.param == "memory":
+            adapter = InMemoryStorage()
+        else:
+            adapter = SQLiteStorage(str(tmp_path / "currency.db"))
+            if request.param == "buffered-sqlite":
+                adapter = BufferedStorage(adapter)
+        stack.callback(adapter.close)
+        yield adapter
+
+
+def trace():
+    return Trace(trace_id="answer", tenant_id="tenant-a", cluster_id="group",
+                 started_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                 ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                 prompt_redacted="Name one geometric shape.", response_redacted="Triangle.")
+
+
+CONFIG = {"provider": "openai", "model": "gpt-4o-mini", "maxCalls": "all",
+          "maxOutputTokens": 64, "rubric": {"name": "shape", "version": "1",
+          "dimensions": [{"name": "format", "description": "Names exactly one shape."}]}}
+
+
+class Provider:
+    name = "openai"
+
+    def __init__(self, during_call=lambda: None):
+        self.calls = 0
+        self.during_call = during_call
+
+    def temperature_supported(self, model):
+        return True
+
+    def complete(self, request):
+        self.calls += 1
+        self.during_call()
+        return CompletionResponse(text='{"format":{"verdict":"PASS","reason":"One shape."}}')
+
+
+def evaluate(store, *, provider=None, tenant="tenant-a", config=CONFIG):
+    plan = preview_evaluation(store, tenant_id=tenant, config=config)
+    return execute_evaluation(
+        store, tenant_id=tenant,
+        config={**config, "planFingerprint": plan["planFingerprint"],
+                "plannedTraces": plan["plannedTraces"]},
+        confirm_external_egress=True, provider=provider or Provider(),
+    )
+
+
+@pytest.mark.parametrize("change", [
+    {"response_redacted": "Circle."}, {"prompt_redacted": "Name a four-sided shape."},
+    {"error": "Provider failure."}, {"ended_at": None},
+])
+def test_changed_semantic_evidence_is_excluded_from_every_current_reader(store, change):
+    original = trace()
+    store.insert_trace(original)
+    result = evaluate(store)
+    [judgment] = store.list_judgments_for_trace(original.trace_id)
+    store.insert_trace(replace(original, **change))
+    assert store.list_judgments_for_trace(original.trace_id) == []
+    assert not store.has_completed_judgment(original.trace_id, result["evaluatorFingerprint"])
+    assert store.list_latest_judgments_for_evaluator("tenant-a", result["evaluatorFingerprint"]) == []
+    assert store.list_judgments_for_cluster("group") == []
+    history = store.list_judgments_for_trace(original.trace_id, include_stale=True)
+    assert [row.judgment_id for row in history] == [judgment.judgment_id]
+
+
+def test_metadata_changes_keep_current_and_restored_content_reuses_history(store):
+    original = trace()
+    store.insert_trace(original)
+    first = evaluate(store)
+    [judgment] = store.list_judgments_for_trace(original.trace_id)
+    store.insert_trace(replace(original, input_tokens=123, latency_ms=99, cost_usd=0.1))
+    assert store.get_trace(original.trace_id).input_tokens == 123
+    assert store.list_judgments_for_trace(original.trace_id)[0].judgment_id == judgment.judgment_id
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["plannedCalls"] == 0
+    store.insert_trace(replace(original, response_redacted="Circle."))
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["plannedCalls"] == 1
+    store.insert_trace(original)
+    assert store.has_completed_judgment(original.trace_id, first["evaluatorFingerprint"])
+
+
+def test_legacy_result_without_evidence_identity_cannot_suppress_evaluation(store):
+    original = trace()
+    store.insert_trace(original)
+    plan = preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)
+    store.insert_judgment(Judgment(trace_id=original.trace_id,
+                                  evaluator_fingerprint="a" * 64))
+    assert store.list_judgments_for_trace(original.trace_id) == []
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["plannedCalls"] == plan["plannedCalls"]
+
+
+def test_result_keeps_original_evidence_when_changed_during_provider_call(store):
+    original = trace()
+    store.insert_trace(original)
+    provider = Provider(lambda: store.insert_trace(replace(original, response_redacted="Circle.")))
+    evaluate(store, provider=provider)
+    assert provider.calls == 1
+    assert store.list_judgments_for_trace(original.trace_id) == []
+    assert len(store.list_judgments_for_trace(original.trace_id, include_stale=True)) == 1
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["plannedCalls"] == 1
+
+
+def test_deleted_and_recreated_trace_does_not_adopt_another_tenants_result(store):
+    original = trace()
+    store.insert_trace(original)
+
+    def replace_owner():
+        store.delete_trace(original.trace_id)
+        store.insert_trace(replace(original, tenant_id="tenant-b"))
+
+    evaluate(store, provider=Provider(replace_owner))
+    assert store.list_judgments_for_trace(original.trace_id) == []
+    assert store.list_judgments_for_trace(original.trace_id, include_stale=True) == []
+    assert preview_evaluation(store, tenant_id="tenant-b", config=CONFIG)["plannedCalls"] == 1
+
+
+def test_storage_read_and_write_values_do_not_alias_current_evidence(store):
+    original = trace()
+    store.insert_trace(original)
+    original.response_redacted = "Mutation after acceptance."
+    assert store.get_trace("answer").response_redacted == "Triangle."
+    selected = store.get_trace("answer")
+    selected.response_redacted = "Mutation through a read."
+    store.list_traces()[0].prompt_redacted = "Mutation through a listing."
+    assert store.get_trace("answer").response_redacted == "Triangle."
+    assert store.get_trace("answer").prompt_redacted == "Name one geometric shape."
+
+
+def test_buffer_owns_the_trace_snapshot_before_delayed_persistence():
+    entered, release = threading.Event(), threading.Event()
+
+    class DelayedStorage(InMemoryStorage):
+        def insert_trace(self, record):
+            entered.set()
+            assert release.wait(timeout=5)
+            super().insert_trace(record)
+
+    buffered = BufferedStorage(DelayedStorage())
+    try:
+        original = trace()
+        buffered.insert_trace(original)
+        assert entered.wait(timeout=5)
+        original.response_redacted = "Mutation while the write is blocked."
+        release.set()
+        assert buffered.get_trace("answer").response_redacted == "Triangle."
+    finally:
+        release.set()
+        buffered.close()
+
+
+def test_failed_buffered_judgment_is_not_reported_as_durable_completion():
+    class FailingStorage(InMemoryStorage):
+        def insert_judgment(self, record):
+            raise OSError("Synthetic persistence failure")
+
+    buffered = BufferedStorage(FailingStorage())
+    try:
+        buffered.insert_trace(trace())
+        provider = Provider()
+        result = evaluate(buffered, provider=provider)
+        assert result["completed"] == 0
+        assert result["errors"] == 1
+        assert provider.calls == 1
+        assert buffered.list_judgments_for_trace("answer") == []
+        assert buffered.write_errors == 1
+    finally:
+        buffered.close()
+
+
+def test_trace_deleted_during_judging_is_reported_stale_without_another_write(store):
+    original = trace()
+    store.insert_trace(original)
+    provider = Provider(lambda: store.delete_trace(original.trace_id))
+    result = evaluate(store, provider=provider)
+    assert result["completed"] == 0
+    assert result["stale"] == 1
+    assert provider.calls == 1
+    assert store.list_judgments_for_trace(original.trace_id, include_stale=True) == []
+
+
+def test_reopening_backfills_multiple_batches_without_rebinding_judgments(store):
+    if not isinstance(store, (SQLiteStorage, PostgresStorage)):
+        pytest.skip("Database startup backfill applies to persistent adapters")
+    ids = ["", "日本語"] + [f"batch-{index:04}" for index in range(260)]
+    for trace_id in reversed(ids):
+        record = replace(trace(), trace_id=trace_id)
+        store.insert_trace(record)
+        store.insert_judgment(Judgment(
+            trace_id=trace_id, evaluator_fingerprint="a" * 64,
+            evaluated_trace_fingerprint=trace_evaluation_fingerprint(record),
+        ))
+    if isinstance(store, SQLiteStorage):
+        location = store._conn.execute("PRAGMA database_list").fetchone()[2]
+        store._conn.execute("UPDATE traces SET evaluation_fingerprint=NULL")
+    else:
+        with store._pool.connection() as conn:
+            conn.execute("UPDATE traces SET evaluation_fingerprint=NULL")
+        location = store._dsn
+    assert store.list_judgments_for_cluster("group", limit=1000) == []
+    store.close()
+    reopened = type(store)(location)
+    try:
+        assert {row.trace_id for row in reopened.list_judgments_for_cluster("group", limit=1000)} == set(ids)
+        assert len(reopened.list_judgments_for_trace("batch-0259", include_stale=True)) == 1
+    finally:
+        reopened.close()

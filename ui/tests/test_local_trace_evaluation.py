@@ -1,5 +1,6 @@
 """Local SDK ownership through the native evaluation and storage paths."""
 
+import multiprocessing
 import os
 from contextlib import ExitStack
 from dataclasses import replace
@@ -77,7 +78,7 @@ def test_foreign_selection_is_rejected_without_judge_egress(local_store):
     assert local_store.list_judgments_for_trace("foreign") == []
 
 
-def test_default_sdk_capture_can_be_evaluated_without_setting_a_tenant(tmp_path):
+def _default_sdk_capture_and_evaluation(tmp_path):
     from openai import OpenAI
 
     path = str(tmp_path / "sdk.db")
@@ -118,3 +119,16 @@ def test_default_sdk_capture_can_be_evaluated_without_setting_a_tenant(tmp_path)
         assert len(store.list_judgments_for_trace(trace.trace_id)) == 1
     finally:
         store.close()
+
+
+def test_default_sdk_capture_can_be_evaluated_without_setting_a_tenant(tmp_path):
+    # Provider patch state from other tests must not stand in for cold SDK init.
+    child = multiprocessing.get_context("spawn").Process(
+        target=_default_sdk_capture_and_evaluation, args=(tmp_path,),
+    )
+    child.start()
+    child.join(timeout=30)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+    assert child.exitcode == 0

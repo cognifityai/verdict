@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 import sqlite3
@@ -21,6 +22,34 @@ from verdict.schema import (
     Verdict,
 )
 from verdict.storage import SQLiteStorage
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
+
+@pytest.mark.parametrize("old_view", [False, True])
+def test_read_only_legacy_dashboard_cannot_present_unbound_results_as_current(tmp_path, old_view):
+    path = tmp_path / "legacy-read.db"
+    storage = SQLiteStorage(str(path))
+    now = datetime.now(timezone.utc)
+    storage.insert_trace(Trace(trace_id="legacy", started_at=now, ended_at=now,
+                               prompt_redacted="Name one shape.", response_redacted="Circle."))
+    storage.insert_judgment(Judgment(trace_id="legacy", dimensions=[
+        DimensionScore(name="format", verdict=Verdict.PASS, reasoning="One shape."),
+    ]))
+    storage.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP VIEW current_judgments")
+        conn.execute("DROP TRIGGER invalidate_trace_evaluation")
+        conn.execute("ALTER TABLE traces DROP COLUMN evaluation_fingerprint")
+        if old_view:
+            conn.execute("CREATE VIEW current_judgments AS SELECT * FROM judgments")
+        schema_before = conn.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name").fetchall()
+    bundle = build_bundle(path)
+    assert bundle["meta"]["totalJudged"] == 0
+    assert bundle["samples"][0]["judgeStatus"] == "not_judged"
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM judgments").fetchone()[0] == 1
+        assert conn.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name").fetchall() == schema_before
 
 
 def test_trace_list_defers_long_facts_until_exact_selection(tmp_path):
@@ -1008,7 +1037,7 @@ def test_configured_dashboard_tenant_scopes_every_trace_derived_view(tmp_path):
     )
     for trace in (trace_a, trace_b):
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_config={"temperature": 0},
@@ -1079,7 +1108,7 @@ def test_tenant_bundle_never_materializes_foreign_judgments(tmp_path, monkeypatc
             prompt_redacted="prompt",
             response_redacted="response",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"judgment-{trace_id}",
             trace_id=trace_id,
             evaluator_provider="fake",
@@ -1317,7 +1346,7 @@ def test_bundle_reports_every_high_cardinality_presentation_axis(tmp_path):
         traces.append(trace)
         storage.insert_trace(trace)
 
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         trace_id=traces[0].trace_id,
         evaluator_provider="fake",
         evaluator_config={"temperature": 0},
@@ -1330,7 +1359,7 @@ def test_bundle_reports_every_high_cardinality_presentation_axis(tmp_path):
         ],
     ))
     for index in range(1, 25):
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=traces[index].trace_id,
             evaluator_provider="fake",
             evaluator_config={"temperature": index},
@@ -1415,7 +1444,7 @@ def test_fragmented_single_provider_store_has_bounded_cluster_matrix(tmp_path):
             prompt_redacted="safe prompt",
         )
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_config={"temperature": 0},
@@ -1463,7 +1492,7 @@ def test_composite_presentation_limits_stay_below_redaction_budget(tmp_path):
             response_redacted="safe response",
         )
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_config={"temperature": 0},
@@ -1522,7 +1551,7 @@ def test_bundle_builds_independent_cluster_pass_rate_series(tmp_path):
             cluster_id=cluster,
         )
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             dimensions=[DimensionScore(name="quality", verdict=verdict)],
         ))
@@ -1548,7 +1577,7 @@ def test_bundle_requires_one_evaluator_identity_instead_of_mixing_rows(tmp_path)
         response_redacted="Yes.",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="old-evaluator",
         trace_id=trace.trace_id,
         rubric_name="support-quality",
@@ -1556,7 +1585,7 @@ def test_bundle_requires_one_evaluator_identity_instead_of_mixing_rows(tmp_path)
         judge_models=["judge-model-a"],
         dimensions=[DimensionScore(name="quality", verdict=Verdict.PASS)],
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="new-evaluator",
         trace_id=trace.trace_id,
         rubric_name="support-quality",
@@ -1594,7 +1623,7 @@ def test_bundle_exposes_only_selected_evaluator_sentinel_health(tmp_path):
         response_redacted="Response",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         trace_id=trace.trace_id,
         evaluator_provider="fake",
         evaluator_config={"temperature": 0},
@@ -1705,7 +1734,7 @@ def test_tenant_dashboard_filters_health_before_limit_with_shared_fingerprint(tm
     for tenant_id in ("customer-a", "customer-b"):
         trace = Trace(tenant_id=tenant_id, provider="openai")
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_fingerprint=fingerprint,
@@ -1793,7 +1822,7 @@ def test_host_routed_tenant_cannot_calibrate_process_tenant_health(
     for tenant_id in ("customer-a", "customer-b"):
         trace = Trace(tenant_id=tenant_id, provider="openai")
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_fingerprint="shared-fingerprint",
@@ -1907,7 +1936,7 @@ def test_bundle_excludes_unclear_from_every_pass_rate_denominator(tmp_path):
             response_redacted=f"Response {index}",
         )
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             rubric_name="quality",
             rubric_version="1",
@@ -1997,7 +2026,7 @@ def test_bundle_uses_latest_duplicate_independent_of_insertion_order(tmp_path):
             ),
         }
         for name in order:
-            storage.insert_judgment(judgments[name])
+            insert_current_judgment(storage, judgments[name])
         storage.close()
         outputs.append(build_bundle(path))
 
@@ -2175,7 +2204,7 @@ def test_nameless_historical_dimension_remains_unclear_in_trace_summary(tmp_path
         prompt_redacted="Prompt",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="judgment-nameless",
         trace_id=trace.trace_id,
         evaluator_provider="fake",
@@ -2359,7 +2388,7 @@ def test_mixed_provider_chart_selects_real_series_despite_retired_signal(tmp_pat
             prompt_redacted="Prompt",
         )
         storage.insert_trace(trace)
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_provider="fake",
             evaluator_fingerprint="mixed-evaluator",
@@ -2393,7 +2422,7 @@ def test_custom_rubric_dimension_populates_focused_dimension_series(tmp_path):
         prompt_redacted="Prompt",
     )
     storage.insert_trace(trace)
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         trace_id=trace.trace_id,
         evaluator_provider="fake",
         evaluator_fingerprint="custom-dimension-evaluator",
@@ -2444,7 +2473,7 @@ def test_time_series_size_is_bounded_by_observed_bins_not_elapsed_wall_time(tmp_
             provider="openai",
             cluster_id="support",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace_id,
             dimensions=[DimensionScore(name="quality", verdict=verdict)],
         ))

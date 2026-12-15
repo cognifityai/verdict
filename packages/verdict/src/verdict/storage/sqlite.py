@@ -167,6 +167,7 @@ from verdict.storage.turn_tool_evidence import (
     read_turn_evidence_batch,
     tool_origin_aggregate_sql,
 )
+from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
 
 
 def _trace_tenant_clause(requested: str, column: str = "tenant_id") -> str:
@@ -1100,12 +1101,53 @@ class SQLiteStorage:
                     self._conn.execute(f"ALTER TABLE judgments ADD COLUMN {col} {ddl}")
                 except sqlite3.OperationalError:
                     pass
-            self._conn.execute(
-                "CREATE VIEW IF NOT EXISTS current_judgments AS "
-                "SELECT j.* FROM judgments j LEFT JOIN local_recent_trace_evidence r "
-                "ON r.trace_id=j.trace_id WHERE r.trace_id IS NULL OR "
-                "j.local_recent_evidence_fingerprint=r.evidence_fingerprint"
-            )
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if "evaluation_fingerprint" not in {
+                    row[1] for row in self._conn.execute("PRAGMA table_info(traces)")
+                }:
+                    self._conn.execute("ALTER TABLE traces ADD COLUMN evaluation_fingerprint TEXT")
+                last_trace_id = None
+                while True:
+                    after = "" if last_trace_id is None else "AND trace_id>? "
+                    rows = self._conn.execute(
+                        "SELECT trace_id,tenant_id,prompt_redacted,response_redacted,error,ended_at "
+                        "FROM traces WHERE evaluation_fingerprint IS NULL " +
+                        after + "ORDER BY trace_id LIMIT 256",
+                        () if last_trace_id is None else (last_trace_id,),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    self._conn.executemany(
+                        "UPDATE traces SET evaluation_fingerprint=? WHERE trace_id=?",
+                        [(trace_evaluation_fingerprint(Trace(
+                            trace_id=row[0], tenant_id=row[1], prompt_redacted=row[2],
+                            response_redacted=row[3], error=row[4], ended_at=_parse_iso(row[5]),
+                        )), row[0]) for row in rows],
+                    )
+                    last_trace_id = rows[-1][0]
+                self._conn.execute("DROP VIEW IF EXISTS current_judgments")
+                self._conn.execute(
+                    "CREATE VIEW current_judgments AS SELECT j.* FROM judgments j "
+                    "JOIN traces t ON t.trace_id=j.trace_id "
+                    "WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint"
+                )
+                self._conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_trace_evaluation
+                    AFTER UPDATE OF prompt_redacted,response_redacted,error,ended_at,tenant_id ON traces
+                    WHEN NEW.evaluation_fingerprint IS OLD.evaluation_fingerprint AND (
+                        NEW.prompt_redacted IS NOT OLD.prompt_redacted OR
+                        NEW.response_redacted IS NOT OLD.response_redacted OR
+                        NEW.error IS NOT OLD.error OR
+                        (NEW.ended_at IS NULL) <> (OLD.ended_at IS NULL) OR
+                        COALESCE(NULLIF(NEW.tenant_id,''),'__verdict_local__') <>
+                        COALESCE(NULLIF(OLD.tenant_id,''),'__verdict_local__'))
+                    BEGIN UPDATE traces SET evaluation_fingerprint=NULL
+                        WHERE trace_id=NEW.trace_id; END""")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
             for col, ddl in [
                 ("tenant_id", "TEXT"),
                 ("correct_examples", "INTEGER NOT NULL DEFAULT 0"),
@@ -1509,7 +1551,7 @@ class SQLiteStorage:
                     temperature, max_tokens, finish_reason, error, latency_ms,
                     prompt_redacted, response_redacted, raw_messages_json,
                     tenant_id, session_id, user_id_hash, cluster_id,
-                    tags_json, cost_usd, analysis_started_at_us,
+                    tags_json, cost_usd, evaluation_fingerprint, analysis_started_at_us,
                     analysis_started_at_state, analysis_raw_messages_utf8_bytes,
                     analysis_raw_messages_state, service_name, environment
                 ) VALUES (
@@ -1518,7 +1560,7 @@ class SQLiteStorage:
                     :temperature, :max_tokens, :finish_reason, :error, :latency_ms,
                     :prompt_redacted, :response_redacted, :raw_messages_json,
                     :tenant_id, :session_id, :user_id_hash, :cluster_id,
-                    :tags_json, :cost_usd, :analysis_started_at_us,
+                    :tags_json, :cost_usd, :evaluation_fingerprint, :analysis_started_at_us,
                     :analysis_started_at_state, :analysis_raw_messages_utf8_bytes,
                     :analysis_raw_messages_state, :service_name, :environment
                 ) ON CONFLICT(trace_id) DO UPDATE SET
@@ -1535,11 +1577,13 @@ class SQLiteStorage:
                         excluded.parent_span_id, traces.parent_span_id
                     ),
                     cluster_id        = COALESCE(excluded.cluster_id, traces.cluster_id),
-                    cost_usd          = excluded.cost_usd
+                    cost_usd          = excluded.cost_usd,
+                    evaluation_fingerprint = excluded.evaluation_fingerprint
                 WHERE COALESCE(NULLIF(traces.tenant_id,''),'__verdict_local__') =
                       COALESCE(NULLIF(excluded.tenant_id,''),'__verdict_local__')""",
                 {
                     "trace_id": trace.trace_id,
+                    "evaluation_fingerprint": trace_evaluation_fingerprint(trace),
                     "parent_span_id": trace.parent_span_id,
                     "started_at": _iso(trace.started_at),
                     "ended_at": _iso(trace.ended_at),
@@ -3945,10 +3989,23 @@ class SQLiteStorage:
         trace_id: str,
         *,
         limit: int = 100,
+        include_stale: bool = False,
     ) -> list[Judgment]:
         if not isinstance(trace_id, str) or not trace_id or not 1 <= limit <= 10_000:
             raise ValueError("invalid trace judgment query")
         with self._lock:
+            if include_stale:
+                owner = self.trace_owner(trace_id)
+                if owner is None:
+                    return []
+                rows = self._conn.execute(
+                    "SELECT j.* FROM judgments j JOIN traces t ON t.trace_id=j.trace_id "
+                    "WHERE j.trace_id=? AND j.local_recent_evidence_fingerprint LIKE ? "
+                    "AND COALESCE(NULLIF(t.tenant_id,''),'__verdict_local__')=? "
+                    "ORDER BY j.created_at DESC, j.judgment_id DESC LIMIT ?",
+                    (trace_id, trace_evaluation_owner_prefix(owner) + "%", owner, limit),
+                ).fetchall()
+                return [self._row_to_judgment(row) for row in rows]
             rows = self._conn.execute(
                 "SELECT * FROM current_judgments WHERE trace_id=? "
                 "ORDER BY created_at DESC, judgment_id DESC LIMIT ?",
