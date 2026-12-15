@@ -447,11 +447,9 @@ class AgentTurn:
             raise ValueError("token usage basis requires at least one token count")
         peak = self.peak_input_context_tokens
         if peak is not None and (
-            self.token_usage_basis != "claude_provider_response_sum"
-            or type(peak) is not int
-            or not 0 <= peak <= MAX_PEAK_INPUT_CONTEXT_TOKENS
+            type(peak) is not int or not 0 <= peak <= MAX_PEAK_INPUT_CONTEXT_TOKENS
         ):
-            raise ValueError("peak input context requires a valid Claude Code token count")
+            raise ValueError("peak input context requires a non-negative safe integer")
         for state_name, content_name, truncated_name in (
             ("request_state", "user_request_redacted", "request_truncated"),
             ("response_state", "final_response_redacted", "response_truncated"),

@@ -290,6 +290,9 @@ Open **Turns and full event timeline** in a Claude Code run and expand a turn.
 one call in that turn. Each eligible context is the sum of uncached input,
 cache reads, and cache creation for one response. The source can record one
 response across several rows, so Verdict combines their usage by response ID.
+The peak uses recorded model responses with unambiguous usage and turn
+ownership. An affected response can be omitted while other calls
+in the turn still contribute.
 The metric includes all input the source reports for that response, which can
 include instructions, the new message, and tool results alongside history.
 Use source-reported turn totals for usage across all recorded calls.

@@ -13,7 +13,7 @@ import hashlib
 import io
 import json
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -533,10 +533,12 @@ def _codex_model_usage(
 def _record_claude_usage(
     turn: _RawTurn,
     response_id: str,
-    value: object,
+    row: dict[str, object],
+    message: dict[str, object],
 ) -> dict[str, int] | None:
     if response_id in turn.claude_invalid_response_ids:
         return None
+    value = message.get("usage")
     usage, invalid = _token_usage(
         value,
         aliases={
@@ -546,7 +548,7 @@ def _record_claude_usage(
             "output_tokens": "output_tokens",
         },
     )
-    if invalid:
+    if invalid or any(isinstance(item, _AmbiguousHistoryObject) for item in (row, message, value)):
         turn.usage_invalid = True
         turn.claude_invalid_response_ids.add(response_id)
         return None
@@ -585,21 +587,43 @@ def _finalize_claude_usage(turn: _RawTurn) -> None:
         return
     turn.token_usage = usage
     turn.token_usage_basis = "claude_provider_response_sum"
+
+
+def _claude_peak_input_context(turn: _RawTurn, response_owners: Counter[str]) -> int | None:
     input_fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
-    contexts = (
-        sum(item[name] for name in input_fields)
-        for item in turn.claude_usage_by_response_id.values()
-        if input_fields <= item.keys()
-    )
-    turn.peak_input_context_tokens = max(
-        (count for count in contexts if count <= MAX_PEAK_INPUT_CONTEXT_TOKENS),
-        default=None,
-    )
+    peak = None
+    for event in turn.events:
+        response_id = event.provider_response_id
+        if (
+            event.event_type is not AgentEventType.MODEL_CALL
+            or event.status is not ExecutionStatus.COMPLETED
+            or response_owners[response_id] != 1
+            or response_id in turn.claude_invalid_response_ids
+        ):
+            continue
+        usage = turn.claude_usage_by_response_id[response_id]
+        if input_fields <= usage.keys():
+            context = sum(usage[name] for name in input_fields)
+            if context <= MAX_PEAK_INPUT_CONTEXT_TOKENS and (peak is None or context > peak):
+                peak = context
+    return peak if type(redact_structure(peak)) is int else None
 
 
-def _records(path: Path) -> tuple[list[dict[str, object]], LocalSourceRevision]:
+class _AmbiguousHistoryObject(dict[str, object]):
+    """A decoded object that repeated at least one member name."""
+
+
+def _history_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    return value if len(value) == len(pairs) else _AmbiguousHistoryObject(value)
+
+
+def _records(
+    path: Path, *,
+    object_pairs_hook: Callable[[list[tuple[str, object]]], dict[str, object]] | None = None,
+) -> tuple[list[dict[str, object]], LocalSourceRevision]:
     if path.name.endswith(".jsonl.zst"):
-        return _compressed_records(path)
+        return _compressed_records(path, object_pairs_hook=object_pairs_hook)
     if path.stat().st_size > _MAX_LOCAL_VERIFY_BYTES:
         raise ValueError("history_file_too_large")
     records: list[dict[str, object]] = []
@@ -635,7 +659,7 @@ def _records(path: Path) -> tuple[list[dict[str, object]], LocalSourceRevision]:
             if len(records) >= _MAX_EVENTS:
                 raise ValueError("history_event_limit")
             try:
-                row = json.loads(raw)
+                row = json.loads(raw, object_pairs_hook=object_pairs_hook)
             except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                 # A live writer commonly leaves one incomplete final record.
                 # Preserve every complete record and expose the omission; a
@@ -695,7 +719,10 @@ def _validate_zstd_frames(handle, physical_limit: int) -> None:
         raise ValueError("invalid_compressed_history")
 
 
-def _compressed_records(path: Path) -> tuple[list[dict[str, object]], LocalSourceRevision]:
+def _compressed_records(
+    path: Path, *,
+    object_pairs_hook: Callable[[list[tuple[str, object]]], dict[str, object]] | None = None,
+) -> tuple[list[dict[str, object]], LocalSourceRevision]:
     initial = path.stat()
     if initial.st_size > _MAX_LOCAL_VERIFY_BYTES:
         raise ValueError("history_file_too_large")
@@ -721,7 +748,7 @@ def _compressed_records(path: Path) -> tuple[list[dict[str, object]], LocalSourc
                     if len(records) >= _MAX_EVENTS:
                         raise ValueError("history_event_limit")
                     try:
-                        row = json.loads(raw)
+                        row = json.loads(raw, object_pairs_hook=object_pairs_hook)
                     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                         raise ValueError("malformed_jsonl") from exc
                     mapped = _mapping(row)
@@ -1200,7 +1227,7 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
 
 
 def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
-    records, revision = _records(path)
+    records, revision = _records(path, object_pairs_hook=_history_object)
     session_id = ""
     parent_session_id: str | None = None
     version = ""
@@ -1308,7 +1335,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         response_text = _message_text(message, home=home)
         model_event = model_events.get(message_id) if message_id is not None else None
         if message_id is not None and model_event is None:
-            usage = _record_claude_usage(active, message_id, message.get("usage")) or {}
+            usage = _record_claude_usage(active, message_id, row, message) or {}
             api_error = _claude_api_error(row)
             _event(
                 active,
@@ -1342,7 +1369,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
             if api_error is not None and not model_event.attributes.get("error"):
                 model_event.status = ExecutionStatus.FAILED
                 model_event.attributes["error"] = api_error
-            usage = _record_claude_usage(active, message_id, message.get("usage"))
+            usage = _record_claude_usage(active, message_id, row, message)
             if usage is None:
                 for name in ("input_tokens", "output_tokens"):
                     model_event.attributes[name] = None
@@ -1396,8 +1423,14 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         turns.append(active)
     if not session_id:
         raise ValueError("unsupported_history")
+    response_owners = Counter(
+        response_id
+        for turn in turns
+        for response_id in turn.claude_usage_by_response_id.keys() | turn.claude_invalid_response_ids
+    )
     for turn in turns:
         _finalize_claude_usage(turn)
+        turn.peak_input_context_tokens = _claude_peak_input_context(turn, response_owners)
     return _ParsedHistory(
         session_id, version, turns, parent_session_id, parent_session_id or session_id,
         revision.complete_prefix_bytes, revision.complete_prefix_sha256,

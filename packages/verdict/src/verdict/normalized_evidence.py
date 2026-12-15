@@ -610,10 +610,8 @@ def merge_agent_turn(
         total_tokens=_advance_count(
             current.total_tokens, incoming.total_tokens, subject="turn total tokens"
         ),
-        peak_input_context_tokens=_advance_count(
-            current.peak_input_context_tokens, incoming.peak_input_context_tokens,
-            subject="turn peak input context",
-        ),
+        # Recomputed from the accepted local snapshot, including unavailable usage.
+        peak_input_context_tokens=incoming.peak_input_context_tokens,
         token_usage_basis=_fill_optional(
             current.token_usage_basis,
             incoming.token_usage_basis,

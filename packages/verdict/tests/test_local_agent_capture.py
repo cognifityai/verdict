@@ -2614,6 +2614,19 @@ def test_claude_peak_call_input_context_reaches_the_turn_on_any_event_page(
             assert later.json()["turns"] == first.json()["turns"]
         with TestClient(create_app(storage=storage_url, tenant_id="separate-tenant")) as client:
             assert client.get(route).status_code == 404
+        with (root / "session.jsonl").open("a") as history:
+            history.write(json.dumps({
+                **records[-1], "uuid": "assistant-2-conflict",
+                "message": {**records[-1]["message"], "usage": {"cache_creation_input_tokens": 99}},
+            }) + "\n")
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
+            changed = client.get(route)
+            assert changed.status_code == 200
+            [updated] = changed.json()["turns"]
+            assert updated["turnId"] == turn["turnId"]
+            assert updated["tokenUsage"]["totalTokens"] == 395
+            assert updated["tokenUsage"]["peakInputContextTokens"] == 36
 
 
 @pytest.mark.parametrize(("input_usage", "expected"), [
@@ -2642,6 +2655,31 @@ def test_claude_peak_call_input_context_requires_usable_reported_counts(
     [turn] = bundle.turns
     assert turn.peak_input_context_tokens == expected
     assert turn.user_request_redacted is None
+
+
+@pytest.mark.parametrize("client_notice", [False, True])
+def test_claude_peak_call_input_context_omits_ambiguous_or_synthetic_evidence(
+    tmp_path: Path, client_notice: bool,
+) -> None:
+    records = _claude_records()[:2]
+    if client_notice:
+        records[1]["isApiErrorMessage"] = True
+        records[1]["message"]["model"] = "<synthetic>"
+        records[1]["message"]["usage"] = dict.fromkeys(records[1]["message"]["usage"], 0)
+    root = tmp_path / "claude"
+    path = root / "session.jsonl"
+    _write_jsonl(path, records)
+    if not client_notice:
+        fixture = path.read_text()
+        assert fixture.count('"cache_read_input_tokens": 20') == 1
+        path.write_text(fixture.replace(
+            '"cache_read_input_tokens": 20',
+            '"cache_read_input_tokens": 20, "cache_read_input_tokens": 21',
+        ))
+    storage = InMemoryStorage()
+    assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+    [bundle] = storage.list_agent_run_bundles("local")
+    assert bundle.turns[0].peak_input_context_tokens is None
 
 
 def test_claude_split_response_can_complete_trace_usage_on_a_later_row(

@@ -1692,7 +1692,8 @@ def build_agent_run_detail(
                     "basis": turn.token_usage_basis,
                     **(
                         {"peakInputContextTokens": turn.peak_input_context_tokens}
-                        if turn.peak_input_context_tokens is not None else {}
+                        if run["source_kind"] == "claude-code"
+                        and turn.peak_input_context_tokens is not None else {}
                     ),
                 },
             } for turn in shown_turns],
@@ -1777,6 +1778,10 @@ def build_agent_run_detail(
         for original, safe in zip(result[field], redacted[field], strict=True):
             for key in keys:
                 safe[key] = original[key]
+            if field == "turns":
+                usage = safe.get("tokenUsage")
+                if isinstance(usage, dict) and type(usage.get("peakInputContextTokens")) is not int:
+                    usage.pop("peakInputContextTokens", None)
     return redacted
 
 
