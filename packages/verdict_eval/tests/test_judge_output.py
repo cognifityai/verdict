@@ -11,6 +11,7 @@ from verdict_eval.judge_output import (
     JudgeOutputError,
     JudgeOutputUnusable,
     decode_judge_dimensions,
+    decode_judge_object,
     dimension_fields,
     is_truncated,
 )
@@ -88,6 +89,26 @@ def test_fenced_named_list_reply_decodes_with_its_verdict_and_raw_findings() -> 
         "Correct resolution path", "Tool sequence correctness",
     ]
     assert "name" not in decoded["task_resolved"]
+
+
+def test_audit_extra_value_fuzz_preserves_quoted_structure_and_prose():
+    rng = random.Random(20261215)
+    for _ in range(200):
+        reason = "".join(rng.choice(['{', '}', '[', ']', '\"', '\\', '\n', 'é'])
+                         for _ in range(rng.randint(0, 40)))
+        value = {"turns": [], "holistic": {}, "reason": reason}
+        encoded = json.dumps(value, ensure_ascii=False)
+        for prefix, suffix in [("", ""), ("Result:\n```json\n", "\n```"),
+                               ("Scores [see below]:\n", "\nFinished."),
+                               ("falsehood is prose:\n", "\nnullability is prose.")]:
+            assert decode_judge_object(prefix + encoded + suffix) == value
+        extra = json.dumps(rng.choice([{}, [], None, True, False, 7, -3.5, "extra"])
+                           if rng.randrange(2) else {"other": reason})
+        for reply in (extra + " " + encoded, encoded + "\n" + extra,
+                      "Result:\n```json\n" + extra + "\n" + encoded + "\n```",
+                      encoded + rng.choice(["]", "}"])):
+            with pytest.raises(JudgeOutputError):
+                decode_judge_object(reply)
 
 
 @pytest.mark.parametrize("reply", [HAIKU_FENCED_OBJECT, GPT_BARE_OBJECT])
