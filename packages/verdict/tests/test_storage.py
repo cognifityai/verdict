@@ -34,6 +34,8 @@ from verdict.storage.memory import InMemoryStorage
 from verdict.storage.postgres import PostgresStorage
 from verdict.storage.sqlite import SQLiteStorage
 
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
 
 @pytest.fixture(params=["memory", "sqlite"])
 def storage(request, tmp_path: Path):
@@ -96,12 +98,21 @@ def test_judgment_evidence_binding_survives_reads_and_resave(tmp_path, backend, 
             ),
         )
         for read in readers:
-            [saved] = read()
-            assert saved.evaluated_trace_fingerprint == fingerprint
-        adapter.insert_judgment(readers[0]()[0])
-        for read in readers:
-            [saved] = read()
-            assert saved.evaluated_trace_fingerprint == fingerprint
+            assert read() == []
+        if backend == "memory":
+            saved = adapter._judgments[judgment.judgment_id]
+        elif backend == "sqlite":
+            saved = adapter._row_to_judgment(adapter._conn.execute(
+                "SELECT * FROM judgments WHERE judgment_id=?", (judgment.judgment_id,),
+            ).fetchone())
+        else:
+            saved = adapter._row_to_judgment(adapter._fetchone(
+                f"SELECT {adapter._JUDGMENT_COLUMNS} FROM judgments j WHERE judgment_id=%s",
+                (judgment.judgment_id,),
+            ))
+        assert saved.evaluated_trace_fingerprint == fingerprint
+        adapter.insert_judgment(saved)
+        assert adapter.list_judgments_for_trace(trace.trace_id) == []
 
 
 def test_span_identity_cannot_be_reassigned_to_another_tenant(storage):
@@ -430,7 +441,7 @@ def test_storage_sanitizes_judge_reasoning_and_manual_span_content(storage):
         error=f"tool failed for {canary}",
     )
 
-    storage.insert_judgment(judgment)
+    insert_current_judgment(storage, judgment)
     storage.insert_span(span)
 
     fetched_judgment = storage.list_judgments_for_cluster("privacy")[0]
@@ -444,13 +455,13 @@ def test_storage_sanitizes_judge_reasoning_and_manual_span_content(storage):
 def test_completed_judgment_lookup_is_exact_beyond_presentation_page(storage):
     trace = _trace()
     storage.insert_trace(trace)
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         trace_id=trace.trace_id,
         evaluator_fingerprint="target",
         status=JudgmentStatus.COMPLETED,
     ))
     for index in range(101):
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             trace_id=trace.trace_id,
             evaluator_fingerprint=f"other-{index}",
         ))
@@ -600,7 +611,7 @@ def test_insert_and_list_judgments_for_cluster(storage):
             DimensionScore(name="relevance", verdict=Verdict.FAIL, reasoning="not really", judge_model="gemini-flash"),
         ],
     )
-    storage.insert_judgment(j)
+    insert_current_judgment(storage, j)
     fetched = storage.list_judgments_for_cluster("cluster-x")
     assert len(fetched) == 1
     assert fetched[0].pass_count == 1
@@ -917,7 +928,10 @@ def test_sqlite_migrates_legacy_judgment_identity_as_explicitly_incomplete(tmp_p
 
     storage = SQLiteStorage(str(path))
     try:
-        judgment = storage.list_judgments_for_cluster("c1")[0]
+        assert storage.list_judgments_for_cluster("c1") == []
+        judgment = storage._row_to_judgment(storage._conn.execute(
+            "SELECT * FROM judgments WHERE judgment_id='legacy-judgment'",
+        ).fetchone())
     finally:
         storage.close()
 
@@ -1519,8 +1533,8 @@ def test_postgres_trace_columns_include_application_identity():
     from verdict.storage import postgres as pg
 
     columns = [column.strip() for column in pg.PostgresStorage._TRACE_COLUMNS.split(",")]
-    assert len(columns) == 30
-    assert columns[-2:] == ["service_name", "environment"]
+    assert len(columns) == 31
+    assert columns[-3:] == ["service_name", "environment", "evaluation_fingerprint"]
     assert "service_name TEXT NOT NULL DEFAULT ''" in pg._SCHEMA
     assert "environment TEXT NOT NULL DEFAULT ''" in pg._SCHEMA
 
@@ -1539,7 +1553,7 @@ def test_postgres_trace_columns_include_stable_parent_span_link():
 
     assert "parent_span_id" in pg._SCHEMA
     assert "parent_span_id" in pg.PostgresStorage._TRACE_COLUMNS
-    assert len(pg.PostgresStorage._TRACE_COLUMNS.split(",")) == 30
+    assert len(pg.PostgresStorage._TRACE_COLUMNS.split(",")) == 31
     insert_source = inspect.getsource(pg.PostgresStorage._insert_trace_cursor)
     assert "INSERT INTO traces (" in insert_source
     assert "COALESCE(" in insert_source

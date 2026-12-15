@@ -120,6 +120,7 @@ from verdict.schema import (
     cluster_candidate_digest,
     populate_trace_analysis_fields,
 )
+from verdict.schema import trace_tenant_matches as _trace_tenant_matches
 from verdict.session_monitoring import (
     MAX_AGENT_EVALUATOR_IDENTITY_CANDIDATES,
     MAX_LOGICAL_SESSION_MONITOR_EVENTS,
@@ -141,11 +142,7 @@ from verdict.storage.base import (
     _validate_turn_judgment_page,
 )
 from verdict.storage.run_monitor_facts import run_monitor_facts_from_records
-
-
-def _trace_tenant_matches(stored: str | None, requested: str) -> bool:
-    return stored == requested or (requested == "__verdict_local__" and stored is None)
-
+from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
 
 
 def _run_placement(run) -> RunPlacement:
@@ -169,7 +166,6 @@ class InMemoryStorage:
         self._local_projection_complete: set[tuple[str, str]] = set()
         self._local_recent_trace_evidence: dict[str, str] = {}
         self._local_scan_attempts: dict[tuple[str, str, str, str], dict[str, object]] = {}
-        self._judgment_recent_evidence: dict[str, str | None] = {}
         self._agent_runs: dict[tuple[str, str], AgentRun] = {}
         self._agent_turns: dict[tuple[str, str, str], AgentTurn] = {}
         self._agent_turn_judgments: dict[tuple[str, str, str, str], str] = {}
@@ -243,7 +239,7 @@ class InMemoryStorage:
                     trace.cluster_id = existing.cluster_id
                 if trace.parent_span_id is None and existing.parent_span_id is not None:
                     trace.parent_span_id = existing.parent_span_id
-            self._traces[trace.trace_id] = trace
+            self._traces[trace.trace_id] = copy.deepcopy(trace)
 
     def _agent_bundle(self, tenant_id: str, run_id: str) -> AgentRunBundle | None:
         run = self._agent_runs.get((tenant_id, run_id))
@@ -1383,7 +1379,7 @@ class InMemoryStorage:
         return None
 
     def get_trace(self, trace_id: str) -> Trace | None:
-        return self._traces.get(trace_id)
+        return copy.deepcopy(self._traces.get(trace_id))
 
     def trace_exists(self, trace_id: str) -> bool:
         return trace_id in self._traces
@@ -1407,7 +1403,7 @@ class InMemoryStorage:
                 continue
             out.append(t)
         out.sort(key=lambda t: t.started_at, reverse=True)
-        return out[:limit]
+        return copy.deepcopy(out[:limit])
 
     def delete_trace(self, trace_id: str) -> None:
         # Registry activation holds this lock while proving candidate coverage.
@@ -1671,14 +1667,13 @@ class InMemoryStorage:
 
     def insert_judgment(self, judgment: Judgment) -> None:
         sanitize_judgment(judgment)
-        self._judgments[judgment.judgment_id] = judgment
-        self._judgment_recent_evidence[judgment.judgment_id] = (
-            judgment.evaluated_trace_fingerprint
-        )
+        self._judgments[judgment.judgment_id] = copy.deepcopy(judgment)
 
     def _current_judgment(self, judgment: Judgment) -> bool:
-        current = self._local_recent_trace_evidence.get(judgment.trace_id)
-        return current is None or self._judgment_recent_evidence.get(judgment.judgment_id) == current
+        current = self._traces.get(judgment.trace_id)
+        return current is not None and (
+            judgment.evaluated_trace_fingerprint == trace_evaluation_fingerprint(current)
+        )
 
     def list_judgments_for_cluster(
         self,
@@ -1706,15 +1701,22 @@ class InMemoryStorage:
         trace_id: str,
         *,
         limit: int = 100,
+        include_stale: bool = False,
     ) -> list[Judgment]:
         if not isinstance(trace_id, str) or not trace_id or not 1 <= limit <= 10_000:
             raise ValueError("invalid trace judgment query")
-        return sorted(
+        trace = self._traces.get(trace_id)
+        if trace is None:
+            return []
+        prefix = trace_evaluation_owner_prefix(trace.tenant_id)
+        return copy.deepcopy(sorted(
             (item for item in self._judgments.values()
-             if item.trace_id == trace_id and self._current_judgment(item)),
+             if item.trace_id == trace_id and (
+                 (include_stale and (item.evaluated_trace_fingerprint or "").startswith(prefix))
+                 or self._current_judgment(item))),
             key=lambda item: (item.created_at, item.judgment_id),
             reverse=True,
-        )[:limit]
+        )[:limit])
 
     def list_latest_judgments_for_evaluator(
         self,

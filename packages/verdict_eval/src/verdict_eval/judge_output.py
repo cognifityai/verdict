@@ -235,6 +235,22 @@ def decode_judge_object(text: object) -> dict:
     answers = [candidate for candidate in candidates if isinstance(candidate, dict) and "turns" in candidate]
     if len(answers) > 1:
         raise JudgeOutputError("multiple audit answers")
-    if not answers:
+    if len(candidates) != 1 or not answers:
         raise JudgeOutputError("invalid audit JSON")
+    # Notes cannot contain braces and malformed containers already failed, so
+    # this is the sole object's opener. Decode again to find its structural end.
+    start = text.index("{")
+    _, end = _DECODER.raw_decode(text, start)
+    for wrapper in (text[:start], text[end:]):
+        prose = re.sub(r"```[A-Za-z0-9_-]*", "", wrapper)
+        prose = re.sub(r"\[[^{}\[\]]*\]", "", prose)
+        if any(mark in prose for mark in "{}[]"):
+            raise JudgeOutputError("invalid audit JSON envelope")
+        for line in prose.splitlines():
+            line = line.strip()
+            # Bare scalar-looking lines are ambiguous extra values, including
+            # numeric prefaces. Ordinary prose and fences remain supported.
+            if line and (line[0] in '\"-0123456789'
+                         or re.match(r"(?:true|false|null)\b", line)):
+                raise JudgeOutputError("extra audit JSON value")
     return answers[0]

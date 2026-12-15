@@ -580,6 +580,11 @@ capture/import. Explicit IDs use 1–128 safe ASCII characters. An authenticated
 host may supply a different authorized dashboard read/analysis tenant as
 documented below.
 
+SDK calls captured without `tenant_id` belong to this local scope, as do older
+unscoped records. Local evaluation preview, execution and result reads use the
+same ownership rule; an explicit internal tenant marker is unnecessary. Named
+tenants remain separate and must match the dashboard's authorized tenant.
+
 ## 3b. Existing conversation export with Inspect
 
 This is the fastest way to see Verdict find something real, with **no

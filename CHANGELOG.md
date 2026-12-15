@@ -8,6 +8,16 @@ the product is refined.
 
 ### Changed
 
+- Local SDK calls without an explicit tenant can be previewed and evaluated in
+  the local dashboard. Named tenants remain isolated.
+- Provider-call judgments are current only for the owner and request/answer
+  evidence originally judged. Updated evidence no longer reuses an earlier
+  score; usage-only updates retain it. Historical results remain stored, with
+  bounded owner-scoped inspection. Older unbound results require reevaluation.
+- Evaluation completion verifies the exact persisted result. Failed buffered
+  writes count as errors, and evidence changed during judging counts as stale.
+- Historical audits reject extra JSON values and unmatched brackets around a
+  valid answer instead of salvaging an inner assessment (`historical_audit_v4`).
 - Anthropic SDK capture records prompt-cache tokens. Anthropic reports cache
   reads and cache writes separately from `input_tokens`, and traces previously
   dropped them, so token totals and `cost_usd` for cached calls were

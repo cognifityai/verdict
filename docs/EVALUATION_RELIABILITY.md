@@ -22,6 +22,58 @@ missing or extra dimensions, duplicate keys, contradictory reason aliases,
 multiple answers, invalid verdicts, and truncated or oversized replies as errors.
 Old saved results retain their original evaluator identities and semantics.
 
+Historical audit replies contain exactly one JSON object with `turns`.
+Markdown fences, ordinary prose and closed textual notes may surround it;
+additional JSON objects, arrays, scalar-looking lines (including numeric
+prefaces), or unmatched structural brackets make the reply an error. The audit
+decoder does not salvage an inner PASS from those envelopes. This contract is
+identified as `historical_audit_v4`; generic dimension-response decoding keeps
+its existing wrapper contract.
+
+## Current provider-call judgments
+
+The CLI, dashboard and monitoring read a provider-call judgment as current only
+when its saved evidence identity matches the currently stored trace. The
+versioned `trace-evidence-v2` identity binds the original tenant, trace ID,
+captured request/answer and execution eligibility. Usage, cost, latency, exact
+timestamps and raw context not supplied to the generic response judge do not
+invalidate it. Replacing the request or answer makes prior results historical;
+restoring the same evidence can make a compatible prior result current again.
+
+Evaluation captures the identity before the provider request. An answer changed
+while judging cannot inherit that result. Preview and execution check the same
+ownership and evidence; incomplete or failed provider calls are not admitted.
+Completion requires the exact newly created result to be durably readable as
+current, including after a buffered write. A changed or deleted source is
+reported as stale during judging; a failed write is an error. These outcomes
+are exclusive and do not trigger another provider call or a fallback write.
+The SQLite/PostgreSQL current-result view applies this comparison before
+selection, limits and aggregates. Historical rows are retained. For bounded
+storage-level inspection, use
+`storage.list_judgments_for_trace(trace_id, include_stale=True, limit=100)`;
+these results are historical evidence, not current scores. History is limited
+to the extant trace's original owner binding. Missing legacy ownership/evidence
+cannot be guessed from today's trace, so older unbound rows remain stored but
+are excluded from scoped current/history APIs until evaluated again.
+
+Migrations derive identities for existing traces without assigning identities
+to old judgments. The read-only dashboard withholds current scores from a store
+whose evidence migration has not committed; it never migrates a store on read.
+Initialize the store with the new `SQLiteStorage(path)` or `PostgresStorage(dsn)`
+adapter explicitly before relying on current scores, then reevaluate unbound
+legacy results. Earlier SDK writers can still capture into the shared store;
+a content change by such a writer invalidates the derived identity. Reopen the
+new evaluator storage before evaluating those changes to refresh that identity.
+An already-open adapter stays conservative until reopened. Upgrade all readers
+before relying on current-result reporting; earlier readers do not implement
+this evidence contract. Back up the store before upgrading or rolling back.
+
+Custom generic response-judge integrations must bind the exact input snapshot
+before calling the provider, then persist that captured identity with the
+result. Use `verdict.trace_facts.trace_evaluation_fingerprint(snapshot)` for the
+same request/answer-only contract. Do not assign today's fingerprint to an old
+result or use it to describe context that was not included in that identity.
+
 PASS rate remains `PASS / (PASS + FAIL)` using the shared metric helpers.
 UNCLEAR, missing, error, and not-run are separate coverage states, outside that
 denominator. An audit's deterministic dimension verdict is a criterion-specific

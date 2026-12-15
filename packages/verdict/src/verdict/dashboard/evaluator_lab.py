@@ -27,13 +27,12 @@ from verdict.agent_judgment import (
     turn_evidence_fingerprint,
     turn_evidence_reason,
 )
-from verdict.local_recent_facts import trace_evidence_fingerprint
 from verdict.monitor_inputs import LOCAL_TENANT
 from verdict.pricing import PRICING_LAST_VERIFIED, compute_cost_usd, compute_exact_list_price_usd
 from verdict.redaction import redact_structure
-from verdict.schema import Judgment, JudgmentStatus, Trace
+from verdict.schema import Judgment, JudgmentStatus, Trace, trace_tenant_matches
 from verdict.storage.base import Storage
-from verdict.trace_facts import trace_evidence_reason
+from verdict.trace_facts import trace_evaluation_fingerprint, trace_evidence_reason
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _PROVIDER_KEYS = {
@@ -214,7 +213,8 @@ def _selected(storage: Storage, tenant_id: str, trace_id: str | None = None):
         traces = storage.list_traces(tenant_id=tenant_id, limit=_MAX_EVALUATION_TRACES)
     else:
         selected = storage.get_trace(trace_id)
-        traces = [selected] if selected is not None and selected.tenant_id == tenant_id else []
+        traces = ([selected] if selected is not None
+                  and trace_tenant_matches(selected.tenant_id, tenant_id) else [])
     reasons: Counter[str] = Counter()
     eligible = []
     for trace in traces:
@@ -368,15 +368,9 @@ def _pending(
 
 
 def _planned_trace(trace: Trace) -> dict[str, str]:
-    evidence = json.dumps(
-        [trace.trace_id, trace.prompt_redacted, trace.response_redacted,
-         trace.error, trace.ended_at.isoformat() if trace.ended_at else None],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
     return {
         "traceId": trace.trace_id,
-        "evidenceFingerprint": hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
+        "evidenceFingerprint": hashlib.sha256(trace_evaluation_fingerprint(trace).encode()).hexdigest(),
     }
 
 
@@ -714,30 +708,53 @@ def _execute_evaluation(
     )
     completed = 0
     errors = 0
+    stale = 0
     for trace in selected:
         current = storage.get_trace(trace.trace_id)
-        if (current is None or current.tenant_id != tenant_id or
+        if (current is None or not trace_tenant_matches(current.tenant_id, tenant_id) or
             _eligibility(current) is not None or
             _planned_trace(current) != _planned_trace(trace)):
             errors += 1
             continue
+        evidence_fingerprint = trace_evaluation_fingerprint(current)
         try:
             result = judge.judge(
                 query=current.prompt_redacted or "",
                 response=current.response_redacted or "",
                 trace_id=trace.trace_id,
             )
-            result.evaluated_trace_fingerprint = trace_evidence_fingerprint(current)
-            storage.insert_judgment(result)
-            completed += 1
+            result.evaluated_trace_fingerprint = evidence_fingerprint
         except Exception as exc:
-            storage.insert_judgment(Judgment(
+            result = Judgment(
                 trace_id=trace.trace_id,
                 status=JudgmentStatus.ERROR,
                 error=redact_structure(str(exc)) or "judge error",
-                evaluated_trace_fingerprint=trace_evidence_fingerprint(current),
+                evaluated_trace_fingerprint=evidence_fingerprint,
                 **identity,
-            ))
+            )
+        # Enqueueing a buffered write is not evidence that this exact result
+        # persisted. Ordinary reads flush the buffer and apply current evidence
+        # and owner checks; a prior compatible result cannot stand in for it.
+        persisted = False
+        try:
+            storage.insert_judgment(result)
+            persisted = any(
+                row.judgment_id == result.judgment_id
+                for row in storage.list_judgments_for_trace(trace.trace_id)
+            )
+        except Exception:
+            # A storage error must not create a second write or provider call.
+            persisted = False
+        try:
+            latest = storage.get_trace(trace.trace_id)
+        except Exception:
+            errors += 1
+            continue
+        if latest is None or trace_evaluation_fingerprint(latest) != evidence_fingerprint:
+            stale += 1
+        elif persisted and result.status is JudgmentStatus.COMPLETED:
+            completed += 1
+        else:
             errors += 1
     return {
         "availableTraces": len(traces),
@@ -746,6 +763,7 @@ def _execute_evaluation(
         "alreadyJudged": already_judged,
         "completed": completed,
         "errors": errors,
+        "stale": stale,
         "notEvaluable": sum(reasons.values()),
         "notEvaluableReasons": dict(sorted(reasons.items())),
         "evaluatorFingerprint": identity["evaluator_fingerprint"],

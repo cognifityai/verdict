@@ -11,7 +11,7 @@ from verdict_eval.judge import SYSTEM_PROMPT
 from verdict_eval.judge_output import JudgeOutputError, decode_judge_object, is_truncated
 from verdict_eval.providers import CompletionRequest
 
-VERSION = "historical_audit_v3"  # v2: requests JSON output; v3: names required output, whitespace-insensitive quotes
+VERSION = "historical_audit_v4"  # v4: require one complete outer JSON value
 _AGGREGATIONS = {"historical_all_turns", "final_response", "holistic"}
 _AUTHORITIES = {"recorded_sources", "public_knowledge"}
 _FIELDS = {"request", "response", "sources"}
