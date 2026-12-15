@@ -120,6 +120,7 @@ from verdict.schema import (
     cluster_candidate_digest,
     populate_trace_analysis_fields,
 )
+from verdict.schema import trace_tenant_matches as _trace_tenant_matches
 from verdict.session_monitoring import (
     MAX_AGENT_EVALUATOR_IDENTITY_CANDIDATES,
     MAX_LOGICAL_SESSION_MONITOR_EVENTS,
@@ -141,11 +142,6 @@ from verdict.storage.base import (
     _validate_turn_judgment_page,
 )
 from verdict.storage.run_monitor_facts import run_monitor_facts_from_records
-
-
-def _trace_tenant_matches(stored: str | None, requested: str) -> bool:
-    return stored == requested or (requested == "__verdict_local__" and stored is None)
-
 
 
 def _run_placement(run) -> RunPlacement:

@@ -31,7 +31,7 @@ from verdict.local_recent_facts import trace_evidence_fingerprint
 from verdict.monitor_inputs import LOCAL_TENANT
 from verdict.pricing import PRICING_LAST_VERIFIED, compute_cost_usd, compute_exact_list_price_usd
 from verdict.redaction import redact_structure
-from verdict.schema import Judgment, JudgmentStatus, Trace
+from verdict.schema import Judgment, JudgmentStatus, Trace, trace_tenant_matches
 from verdict.storage.base import Storage
 from verdict.trace_facts import trace_evidence_reason
 
@@ -214,7 +214,8 @@ def _selected(storage: Storage, tenant_id: str, trace_id: str | None = None):
         traces = storage.list_traces(tenant_id=tenant_id, limit=_MAX_EVALUATION_TRACES)
     else:
         selected = storage.get_trace(trace_id)
-        traces = [selected] if selected is not None and selected.tenant_id == tenant_id else []
+        traces = ([selected] if selected is not None
+                  and trace_tenant_matches(selected.tenant_id, tenant_id) else [])
     reasons: Counter[str] = Counter()
     eligible = []
     for trace in traces:
@@ -716,7 +717,7 @@ def _execute_evaluation(
     errors = 0
     for trace in selected:
         current = storage.get_trace(trace.trace_id)
-        if (current is None or current.tenant_id != tenant_id or
+        if (current is None or not trace_tenant_matches(current.tenant_id, tenant_id) or
             _eligibility(current) is not None or
             _planned_trace(current) != _planned_trace(trace)):
             errors += 1

@@ -171,7 +171,8 @@ from verdict.storage.turn_tool_evidence import (
 
 def _trace_tenant_clause(requested: str, column: str = "tenant_id") -> str:
     return (
-        f"({column} IS NULL OR {column}=?)" if requested == "__verdict_local__" else f"{column}=?"
+        f"({column} IS NULL OR {column}='' OR {column}=?)"
+        if requested == "__verdict_local__" else f"{column}=?"
     )
 
 
