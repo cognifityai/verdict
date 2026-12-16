@@ -1189,7 +1189,7 @@ class PostgresStorage:
 
     # -- Traces -----------------------------------------------------------
 
-    _TRACE_COLUMNS = """trace_id, parent_span_id, started_at, ended_at,
+    _TRACE_READ_COLUMNS = """trace_id, parent_span_id, started_at, ended_at,
         provider, operation, request_model, response_model, input_tokens,
         output_tokens, temperature, max_tokens, finish_reason, error,
         latency_ms, prompt_redacted, response_redacted, raw_messages,
@@ -1197,12 +1197,14 @@ class PostgresStorage:
         analysis_started_at_us, analysis_started_at_state,
         analysis_raw_messages_utf8_bytes, analysis_raw_messages_state,
         service_name, environment"""
+    # Older readers need only Trace fields. The derived binding belongs to writes.
+    _TRACE_COLUMNS = _TRACE_READ_COLUMNS + ", evaluation_fingerprint"
 
     def _insert_trace_cursor(self, cur, trace: Trace) -> None:
         # Only the fixed, class-owned column list is interpolated; every trace
         # value remains a driver-bound parameter.
         sql = (
-            f"INSERT INTO traces ({self._TRACE_COLUMNS}, evaluation_fingerprint) VALUES ("  # nosec B608
+            f"INSERT INTO traces ({self._TRACE_COLUMNS}) VALUES ("  # nosec B608
             "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,"
             "%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (trace_id) DO UPDATE SET "
@@ -1935,7 +1937,7 @@ class PostgresStorage:
                 message_updates: set[str] = set()
                 for trace in capture_traces:
                     cur.execute(
-                        f"SELECT {self._TRACE_COLUMNS} FROM traces "  # nosec B608
+                        f"SELECT {self._TRACE_READ_COLUMNS} FROM traces "  # nosec B608
                         "WHERE trace_id=%s FOR UPDATE",
                         (trace.trace_id,),
                     )
@@ -3487,7 +3489,7 @@ class PostgresStorage:
     def get_trace(self, trace_id: str) -> Trace | None:
         row = self._fetchone(
             # Fixed column list; trace_id remains parameterized.
-            f"SELECT {self._TRACE_COLUMNS} FROM traces WHERE trace_id = %s",  # nosec B608
+            f"SELECT {self._TRACE_READ_COLUMNS} FROM traces WHERE trace_id = %s",  # nosec B608
             (trace_id,),
         )
         return self._row_to_trace(row) if row else None
@@ -3525,7 +3527,7 @@ class PostgresStorage:
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(limit)
         rows = self._fetchall(
-            f"SELECT {self._TRACE_COLUMNS} FROM traces {where} ORDER BY started_at DESC LIMIT %s",
+            f"SELECT {self._TRACE_READ_COLUMNS} FROM traces {where} ORDER BY started_at DESC LIMIT %s",
             tuple(params),
         )
         return [self._row_to_trace(r) for r in rows]
