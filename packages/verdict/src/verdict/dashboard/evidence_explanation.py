@@ -543,6 +543,8 @@ def register_explanation_routes(app, setup: SetupRoutes) -> None:
             return JSONResponse({"error": "analysis authorization required"}, status_code=403)
         if not trace_id or "\x00" in trace_id or len(trace_id.encode()) > 256:
             return JSONResponse({"error": "invalid trace identifier"}, status_code=400)
+        if not setup.has_table("traces"):
+            return JSONResponse({"error": "trace not found"}, status_code=404)
         storage = setup.read_storage()
         try:
             trace = storage.get_trace(trace_id)

@@ -17,7 +17,6 @@ from verdict.dashboard.monitor_routes import MonitorRoutes
 from verdict.dashboard.query import (
     PostgresSession,
     SQLiteSession,
-    has_table,
     judgments_ready,
     read_connection,
 )
@@ -62,9 +61,8 @@ class ControlRoutes:
         return due if due is not None and due["scheduleRevision"] == schedule["revision"] else None
 
     def _delivery_counts(self) -> dict[str, int]:
-        with read_connection(self.storage_url) as conn:
-            if not has_table(conn, "notification_delivery_queue"):
-                return {}
+        if not self.setup.has_table("notification_delivery_queue"):
+            return {}
         reader = self.setup.read_storage()
         try:
             return reader.delivery_queue_counts(self.tenant_id)
@@ -120,7 +118,8 @@ class ControlRoutes:
             if not self.setup.request_matches_tenant(request):
                 return JSONResponse({"error": "control unavailable"}, status_code=403)
             with read_connection(self.storage_url) as conn:
-                session = PostgresSession(conn) if is_postgres_storage(self.storage_url) else SQLiteSession(conn)
+                session = (PostgresSession(conn) if is_postgres_storage(self.storage_url)
+                           else SQLiteSession(conn))
                 scores_ready = judgments_ready(session)
                 attempts_available = session.table_exists("notification_delivery_attempts")
                 queue_available = session.table_exists("notification_delivery_queue")
@@ -215,9 +214,8 @@ class ControlRoutes:
                     ))
                 except (TypeError, ValueError):
                     return JSONResponse({"error": "invalid delivery cursor"}, status_code=400)
-            with read_connection(self.storage_url) as conn:
-                if not has_table(conn, "notification_delivery_queue"):
-                    return {"deliveryQueue": [], "hasMore": False}
+            if not self.setup.has_table("notification_delivery_queue"):
+                return {"deliveryQueue": [], "hasMore": False}
             reader = self.setup.read_storage()
             try:
                 items = reader.list_delivery_intents_for_tenant(

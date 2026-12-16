@@ -86,6 +86,8 @@ def register_lab_routes(app, setup: SetupRoutes) -> None:
     def conversation_detail(request: Request, conversation_id: str, evaluator: str | None = None):
         if not setup.request_matches_tenant(request):
             return JSONResponse({"error": "conversation unavailable"}, status_code=403)
+        if not setup.has_table("conversation_snapshots"):
+            return JSONResponse({"error": "conversation unavailable"}, status_code=404)
         reader = None
         try:
             reader = setup.read_storage()
