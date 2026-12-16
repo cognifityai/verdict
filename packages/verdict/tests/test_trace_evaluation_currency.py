@@ -372,7 +372,8 @@ def test_oversized_tag_fallback_never_copies_arbitrary_marker_text(mode):
     assert item.tags == {
         "verdict.redaction_status": "<REDACTED>", status: "unknown", calls: "unknown",
     }
-    assert sanitize_trace(item).tags == item.tags
+    before = dict(item.tags)
+    assert sanitize_trace(item).tags == before
 
 
 @pytest.mark.parametrize("state,count", [("complete", "0"), ("partial", "2"), ("error", "1")])
@@ -383,4 +384,5 @@ def test_tag_node_limit_keeps_only_bounded_response_facts(state, count):
     tags = {**markers, **{str(i): "other" for i in range(10_001)}}
     item = sanitize_trace(replace(trace(), tags=tags))
     assert item.tags == {**markers, "verdict.redaction_status": "<REDACTED>"}
-    assert sanitize_trace(item).tags == item.tags
+    before = dict(item.tags)
+    assert sanitize_trace(item).tags == before
