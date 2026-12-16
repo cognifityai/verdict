@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import secrets
-import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
@@ -13,7 +12,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from verdict.agent_judgment import NEXT_MESSAGE_MODE, TOOL_EVIDENCE_MODE, turn_evidence_mode
-from verdict.dashboard.setup_routes import SetupRoutes, _is_postgres, _sqlite_path
+from verdict.dashboard.query import has_table, read_connection
+from verdict.dashboard.setup_routes import SetupRoutes
 from verdict.monitor_inputs import (
     LOCAL_TENANT,
     LOCAL_TRACE_SCOPE,
@@ -389,41 +389,23 @@ class MonitorRoutes:
 
     def read_state(self, tenant_id: str | None = None) -> dict[str, object]:
         """Return the one durable read model used by every monitor surface."""
-        if not _is_postgres(self.setup.storage_url):
-            # A historical trace-only file has no monitor state. Avoid opening
-            # the writable initializer merely to report that fact: it can
-            # partially migrate the old schema while answering a GET request.
-            path = _sqlite_path(self.setup.storage_url)
-            has_policies = None
-            if path.exists():
-                with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as connection:
-                    has_policies = connection.execute(
-                        "SELECT 1 FROM sqlite_master "
-                        "WHERE type='table' AND name='monitor_policies'"
-                    ).fetchone()
-            if has_policies is None:
-                return {
-                    "state": "not_configured",
-                    "active": None,
-                    "candidate": None,
-                    "agentEvaluators": [],
-                    "agentEvaluatorDiscoveryTruncated": False,
-                }
-        writable = self.setup.writable_storage()
+        with read_connection(self.setup.storage_url) as conn:
+            policies = has_table(conn, "monitor_policies")
+            evaluators = has_table(conn, "agent_turn_judgments")
+        reader = self.setup.read_storage()
         try:
-            agent_evaluators, evaluator_discovery_truncated = self.agent_evaluators(
-                writable,
-                tenant_id or self.tenant_id,
+            agent_evaluators, evaluator_discovery_truncated = (
+                self.agent_evaluators(reader, tenant_id or self.tenant_id) if evaluators else ([], False)
             )
             scope = f"{tenant_id or self.tenant_id}:application:trace"
-            active_policy = writable.get_active_monitor_policy(scope)
-            candidate_policy = writable.get_latest_monitor_candidate(scope)
+            active_policy = reader.get_active_monitor_policy(scope) if policies else None
+            candidate_policy = reader.get_latest_monitor_candidate(scope) if policies else None
             active = (
-                self._stored_response(writable, active_policy, "active")
+                self._stored_response(reader, active_policy, "active")
                 if active_policy else None
             )
             candidate = (
-                self._stored_response(writable, candidate_policy, "candidate")
+                self._stored_response(reader, candidate_policy, "candidate")
                 if candidate_policy else None
             )
             primary = active or candidate
@@ -443,7 +425,7 @@ class MonitorRoutes:
                 "agentEvaluatorDiscoveryTruncated": evaluator_discovery_truncated,
             }
         finally:
-            writable.close()
+            reader.close()
 
     def register(self, app) -> None:
         def monitor_preview(request, payload: dict[str, Any]):

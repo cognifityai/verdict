@@ -86,14 +86,14 @@ def register_lab_routes(app, setup: SetupRoutes) -> None:
     def conversation_detail(request: Request, conversation_id: str, evaluator: str | None = None):
         if not setup.request_matches_tenant(request):
             return JSONResponse({"error": "conversation unavailable"}, status_code=403)
-        writable = None
+        reader = None
         try:
-            writable = setup.writable_storage()
-            row = writable.get_conversation(setup.tenant_id, conversation_id)
+            reader = setup.read_storage()
+            row = reader.get_conversation(setup.tenant_id, conversation_id)
             if row is None:
                 return JSONResponse({"error": "conversation unavailable"}, status_code=404)
             assessments = (
-                writable.list_conversation_assessments(setup.tenant_id, row["id"], evaluator)
+                reader.list_conversation_assessments(setup.tenant_id, row["id"], evaluator)
                 if evaluator else []
             )
             assessments = [assessment for assessment in assessments if (
@@ -106,8 +106,8 @@ def register_lab_routes(app, setup: SetupRoutes) -> None:
         except (TypeError, ValueError, UnicodeError):
             return JSONResponse({"error": "invalid conversation request"}, status_code=400)
         finally:
-            if writable is not None:
-                writable.close()
+            if reader is not None:
+                reader.close()
 
     @app.get("/api/evaluators")
     def evaluator_status(request: Request):

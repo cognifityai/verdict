@@ -197,6 +197,7 @@ def test_recent_followups_are_bounded_candidates_with_exact_tenant_links(tmp_pat
         path, tenant="local", run_id="r-local", turn_id="local-1",
     )
     with sqlite3.connect(path) as connection:
+        connection.execute(ControlStore._schema(False))
         connection.execute(
             "INSERT INTO product_control_documents "
             "(tenant_id,kind,document_id,revision,state,payload_json,actor,created_at) "

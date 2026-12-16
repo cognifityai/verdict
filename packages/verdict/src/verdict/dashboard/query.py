@@ -4,8 +4,42 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from typing import Any, Protocol
+
+from verdict.dashboard.storage_url import is_postgres_storage
+from verdict.storage.sqlite import sqlite_path
+
+
+@contextmanager
+def read_connection(url: str, *, tuples: bool = False):
+    """Read optional dashboard state without creating a file or installing tables."""
+    if is_postgres_storage(url):
+        import psycopg
+        from psycopg.rows import dict_row, tuple_row
+
+        with psycopg.connect(url, row_factory=tuple_row if tuples else dict_row) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield conn
+    else:
+        path = sqlite_path(url)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro" if path.exists() else ":memory:",
+                                     uri=True)) as conn:
+            if not tuples:
+                conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            yield conn
+
+
+def has_table(conn, table: str) -> bool:
+    if isinstance(conn, sqlite3.Connection):
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?",
+                            (table,)).fetchone() is not None
+    return conn.execute("SELECT 1 FROM information_schema.tables "
+                        "WHERE table_schema=current_schema() AND table_name=%s",
+                        (table,)).fetchone() is not None
 
 
 class Result:
@@ -44,14 +78,18 @@ class QuerySession(Protocol):
     def content_bearing_predicate(self, trace_alias: str) -> str: ...
 
 
+def judgments_ready(session: QuerySession) -> bool:
+    return ("evaluation_fingerprint" in session.columns("traces")
+            and "response_checked_v3" in session.columns("current_judgments"))
+
+
 def current_judgments_relation(session: QuerySession) -> str:
     """Fail closed until the storage-owned evidence migration has committed.
 
     Dashboard sessions are read-only. An older view can expose unbound results;
     the current view marks completion-aware reads after explicit storage open.
     """
-    if ("evaluation_fingerprint" in session.columns("traces")
-            and "response_checked_v3" in session.columns("current_judgments")):
+    if judgments_ready(session):
         return "current_judgments"
     return "(SELECT * FROM judgments WHERE 1=0)"
 
@@ -97,10 +135,7 @@ class SQLiteSession:
         return Result(self._connection.execute(query, params))
 
     def table_exists(self, table: str) -> bool:
-        return bool(self.execute(
-            "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?",
-            (table,),
-        ).fetchone())
+        return has_table(self._connection, table)
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.execute(f"PRAGMA table_info({table})")}
@@ -127,10 +162,7 @@ class PostgresSession:
         return Result(self._connection.execute(query.replace("?", "%s"), params))
 
     def table_exists(self, table: str) -> bool:
-        return bool(self.execute(
-            "SELECT 1 FROM information_schema.tables "
-            "WHERE table_schema = current_schema() AND table_name = ?", (table,),
-        ).fetchone())
+        return has_table(self._connection, table)
 
     def columns(self, table: str) -> set[str]:
         return {

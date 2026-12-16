@@ -14,7 +14,15 @@ from verdict.dashboard.analysis_service import run_analysis
 from verdict.dashboard.control_plane import ControlStore
 from verdict.dashboard.issue_notices import IssueNotices
 from verdict.dashboard.monitor_routes import MonitorRoutes
+from verdict.dashboard.query import (
+    PostgresSession,
+    SQLiteSession,
+    has_table,
+    judgments_ready,
+    read_connection,
+)
 from verdict.dashboard.setup_routes import SetupRoutes
+from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.dashboard.worker_status import (
     WorkerCycleStatus,
     WorkerDue,
@@ -54,11 +62,14 @@ class ControlRoutes:
         return due if due is not None and due["scheduleRevision"] == schedule["revision"] else None
 
     def _delivery_counts(self) -> dict[str, int]:
-        writable = self.setup.writable_storage()
+        with read_connection(self.storage_url) as conn:
+            if not has_table(conn, "notification_delivery_queue"):
+                return {}
+        reader = self.setup.read_storage()
         try:
-            return writable.delivery_queue_counts(self.tenant_id)
+            return reader.delivery_queue_counts(self.tenant_id)
         finally:
-            writable.close()
+            reader.close()
 
     @staticmethod
     def _delivery_view(item) -> dict[str, object]:
@@ -108,23 +119,30 @@ class ControlRoutes:
         def control_state(request: Request):
             if not self.setup.request_matches_tenant(request):
                 return JSONResponse({"error": "control unavailable"}, status_code=403)
-            writable = self.setup.writable_storage()
+            with read_connection(self.storage_url) as conn:
+                session = PostgresSession(conn) if is_postgres_storage(self.storage_url) else SQLiteSession(conn)
+                scores_ready = judgments_ready(session)
+                attempts_available = session.table_exists("notification_delivery_attempts")
+                queue_available = session.table_exists("notification_delivery_queue")
+                sources_available = session.table_exists("agent_runs")
+                policies = session.table_exists("monitor_policies")
+            reader = self.setup.read_storage()
             try:
                 documents = [item for item in ControlStore(self.storage_url).list_current(self.tenant_id)
                              if item["kind"] in {"settings", "schedule", "alert", "proposal", "improvement", "review"}]
                 schedule = next((item for item in documents
                                  if item["kind"] == "schedule" and item["documentId"] == "daily"), None)
-                attempts = writable.list_notification_delivery_attempts_for_tenant(
+                attempts = reader.list_notification_delivery_attempts_for_tenant(
                     self.tenant_id, limit=100
-                )
-                queued = writable.list_delivery_intents_for_tenant(
+                ) if attempts_available else []
+                queued = reader.list_delivery_intents_for_tenant(
                     self.tenant_id, limit=100, actionable_only=True,
-                )
-                traces = writable.list_traces(tenant_id=self.tenant_id, limit=501)
+                ) if queue_available else []
+                traces = reader.list_traces(tenant_id=self.tenant_id, limit=501) if scores_ready else []
                 local_sources = sorted(
                     source_kind
                     for source_kind in ("claude-code", "codex")
-                    if writable.has_agent_run_source_kind(self.tenant_id, source_kind)
+                    if sources_available and reader.has_agent_run_source_kind(self.tenant_id, source_kind)
                 )
                 has_local_schedule = any(
                     item["kind"] == "schedule"
@@ -136,12 +154,12 @@ class ControlRoutes:
                 return {
                     "schema": "product-control-v1",
                     "documents": documents,
-                    "reviewQueue": self._review_queue(writable, traces[:500]),
+                    "reviewQueue": self._review_queue(reader, traces[:500]),
                     "reviewQueueScope": {
                         "tracesAnalyzed": min(len(traces), 500),
-                        "complete": len(traces) <= 500,
+                        "complete": scores_ready and len(traces) <= 500,
                     },
-                    "notifications": self._notifications(writable),
+                    "notifications": self._notifications(reader) if policies else [],
                     "deliveryAttempts": [
                         {
                             "attemptId": item.attempt_id,
@@ -156,7 +174,7 @@ class ControlRoutes:
                         for item in attempts
                     ],
                     "deliveryQueue": [self._delivery_view(item) for item in queued],
-                    "deliveryQueueCounts": writable.delivery_queue_counts(self.tenant_id),
+                    "deliveryQueueCounts": reader.delivery_queue_counts(self.tenant_id) if queue_available else {},
                     "dailyOperations": {
                         "mode": (
                             "local_agent"
@@ -176,7 +194,7 @@ class ControlRoutes:
                     },
                 }
             finally:
-                writable.close()
+                reader.close()
 
         @app.get("/api/control/delivery")
         def delivery_page(
@@ -197,15 +215,18 @@ class ControlRoutes:
                     ))
                 except (TypeError, ValueError):
                     return JSONResponse({"error": "invalid delivery cursor"}, status_code=400)
-            writable = self.setup.writable_storage()
+            with read_connection(self.storage_url) as conn:
+                if not has_table(conn, "notification_delivery_queue"):
+                    return {"deliveryQueue": [], "hasMore": False}
+            reader = self.setup.read_storage()
             try:
-                items = writable.list_delivery_intents_for_tenant(
+                items = reader.list_delivery_intents_for_tenant(
                     self.tenant_id, limit=101, after=after, actionable_only=True,
                 )
                 return {"deliveryQueue": [self._delivery_view(item) for item in items[:100]],
                         "hasMore": len(items) > 100}
             finally:
-                writable.close()
+                reader.close()
 
         def delivery_replay(request: Request, intent_id: str, payload: dict[str, Any]):
             if not self.setup.authorized(request):

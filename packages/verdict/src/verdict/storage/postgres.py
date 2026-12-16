@@ -921,25 +921,32 @@ class PostgresStorage:
     Install: `pip install "psycopg[binary,pool]"`.
     """
 
-    def __init__(self, dsn: str, *, min_pool: int = 1, max_pool: int = 8) -> None:
+    def __init__(self, dsn: str, *, min_pool: int = 1, max_pool: int = 8,
+                 _read_only: bool = False) -> None:
         try:
             from psycopg_pool import ConnectionPool
         except ImportError as e:
             raise ImportError(
                 'PostgresStorage requires `pip install "psycopg[binary,pool]"`'
             ) from e
+        def read_only(conn):
+            conn.execute("SET default_transaction_read_only = on")
+
         self._dsn = dsn
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=min_pool,
             max_size=max_pool,
             kwargs={"autocommit": True},
+            configure=read_only if _read_only else None,
             open=True,
         )
         self._lock = threading.Lock()
         self._cluster_snapshot_connection: ContextVar[object | None] = ContextVar(
             "verdict_cluster_snapshot_connection", default=None
         )
+        if _read_only:
+            return
         orphaned_legacy_write = False
         # Initialize schema
         with self._pool.connection() as conn:
