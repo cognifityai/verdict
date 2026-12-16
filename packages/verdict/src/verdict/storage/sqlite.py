@@ -912,23 +912,29 @@ def sqlite_path(path: str) -> Path:
 class SQLiteStorage:
     """Durable single-file storage. Thread-safe via a single connection + lock."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, _read_only: bool = False) -> None:
         path = str(sqlite_path(path))
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if not _read_only:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._judge_lock_path = (
             None if path == ":memory:" else str(Path(path).resolve()) + ".judge-lock"
         )
-        self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._lock = threading.RLock()
+        if _read_only:
+            path = Path(path).as_uri() + "?mode=ro" if Path(path).exists() else ":memory:"
+        self._conn = sqlite3.connect(path, uri=_read_only, check_same_thread=False, isolation_level=None)
         # Set row_factory once on the shared connection rather than mutating it
         # per read call (shared-mutable-state smell). All reads expect sqlite3.Row.
         self._conn.row_factory = sqlite3.Row
+        if _read_only:
+            self._conn.execute("PRAGMA query_only=ON")
+            return
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         # Enforce the judgments->traces foreign key. SQLite defaults FK
         # enforcement OFF per-connection, so without this the FK declared in
         # the schema is inert (orphan judgments could be inserted).
         self._conn.execute("PRAGMA foreign_keys=ON")
-        self._lock = threading.RLock()
         with self._lock:
             # Migrate columns used by CREATE INDEX statements *before* running
             # the full idempotent schema. Otherwise an older table makes

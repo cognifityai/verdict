@@ -1065,7 +1065,7 @@ def register_scoped_routes(app, setup: SetupRoutes) -> None:
         payload = history[0]["payload"]
         evidence_status = "unknown"
         if payload.get("evidenceSelection"):
-            storage = setup.writable_storage()
+            storage = setup.read_storage()
             try:
                 current = _projection(storage, setup.tenant_id, payload["evidenceSelection"], setup.storage_url)
                 evidence_status = ("current" if current["evidenceFingerprint"] == payload["evidenceFingerprint"]

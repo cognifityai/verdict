@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from verdict.dashboard.analysis_service import run_analysis
 from verdict.dashboard.control_plane import normalize_source_root
+from verdict.dashboard.query import has_table, read_connection
 from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.storage.sqlite import sqlite_path
 from verdict.telemetry.files import SUPPORTED_FORMATS, iter_telemetry_file
@@ -129,14 +130,20 @@ class SetupRoutes:
             roots.append(Path(value).expanduser())
         return roots[0], roots[1]
 
+    def read_storage(self):
+        return self._storage(read_only=True)
+
     def writable_storage(self):
+        return self._storage(read_only=False)
+
+    def _storage(self, *, read_only: bool):
         if _is_postgres(self.storage_url):
             from verdict.storage.postgres import PostgresStorage
 
-            return PostgresStorage(self.storage_url)
+            return PostgresStorage(self.storage_url, _read_only=read_only)
         from verdict.storage.sqlite import SQLiteStorage
 
-        return SQLiteStorage(str(_sqlite_path(self.storage_url)))
+        return SQLiteStorage(str(_sqlite_path(self.storage_url)), _read_only=read_only)
 
     @staticmethod
     def _approved_path(path: Path | None) -> str | None:
@@ -339,11 +346,15 @@ class SetupRoutes:
             if not self.request_matches_tenant(request):
                 return JSONResponse({"error": "setup unavailable"}, status_code=403)
             try:
-                storage = self.writable_storage()
-                try:
-                    rows = storage.local_scan_attempt_summary(self.tenant_id)
-                finally:
-                    storage.close()
+                with read_connection(self.storage_url) as conn:
+                    tracked = has_table(conn, "local_source_scan_attempts")
+                rows = []
+                if tracked:
+                    storage = self.read_storage()
+                    try:
+                        rows = storage.local_scan_attempt_summary(self.tenant_id)
+                    finally:
+                        storage.close()
             except Exception:
                 _log.exception("failed to read local capture attempts")
                 return JSONResponse({"error": "capture attempts unavailable"}, status_code=503)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ from typing import Any
 from verdict.analysis_records import (
     AnalysisRunStatus,
     DeterministicAnalysisRun,
+    analysis_run_from_json,
 )
+from verdict.dashboard.query import PostgresSession, QuerySession, SQLiteSession, read_connection
 from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.delivery_queue import NotificationIntent
 
@@ -71,18 +74,43 @@ def never_run_response(empty_result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def latest_analysis(cur: QuerySession, tenant: str) -> DeterministicAnalysisRun | None:
+    if cur.table_exists("deterministic_analysis_runs"):
+        revision_select = (
+            "r.verified_revision" if "verified_revision" in cur.columns(
+                "deterministic_analysis_runs"
+            ) else "NULL AS verified_revision"
+        )
+        row = None
+        if cur.table_exists("deterministic_analysis_current"):
+            row = cur.execute(
+                f"""SELECT r.payload_json, {revision_select} FROM deterministic_analysis_current c
+                   JOIN deterministic_analysis_runs r ON r.analysis_id=c.analysis_id
+                   WHERE c.tenant_id=? AND c.scope_key=? AND c.analyzer_version=?""",  # nosec B608 -- fixed projection from schema introspection
+                (tenant, SCOPE_KEY, ANALYZER_VERSION),
+            ).fetchone()
+        if row is None:
+            # Pre-pointer records retain their original completion-time order.
+            row = cur.execute(
+                f"""SELECT r.payload_json, {revision_select} FROM deterministic_analysis_runs r
+                   WHERE tenant_id=? AND scope_key=? AND analyzer_version=?
+                   ORDER BY completed_at DESC, analysis_id DESC LIMIT 1""",  # nosec B608 -- fixed projection from schema introspection
+                (tenant, SCOPE_KEY, ANALYZER_VERSION),
+            ).fetchone()
+        if row is not None:
+            payload = row["payload_json"]
+            if isinstance(payload, dict):
+                payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            return replace(analysis_run_from_json(payload), verified_revision=row["verified_revision"])
+    return None
+
+
 def read_latest_analysis(
     storage_url: str, *, tenant: str, empty_result: dict[str, Any],
 ) -> dict[str, Any]:
-    storage = _storage(storage_url)
-    try:
-        run = storage.get_latest_deterministic_analysis_run(
-            tenant,
-            SCOPE_KEY,
-            analyzer_version=ANALYZER_VERSION,
-        )
-    finally:
-        storage.close()
+    with read_connection(storage_url) as conn:
+        session = PostgresSession(conn) if is_postgres_storage(storage_url) else SQLiteSession(conn)
+        run = latest_analysis(session, tenant)
     if run is None or run.analyzer_version != ANALYZER_VERSION:
         return never_run_response(empty_result)
     return _run_response(run, empty_result=empty_result)
