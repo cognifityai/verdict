@@ -1017,7 +1017,7 @@ class _StreamingWrapper(StreamIterator):
         if is_error:
             self._trace.error = self._error
         try:
-            if self._finish_reason is not None and not is_error:
+            if self._finish_reason is not None:
                 self._trace.finish_reason = self._finish_reason
             if not is_error or self._tool_call_indexes:
                 record_response_tool_calls(self._trace, len(self._tool_call_indexes))

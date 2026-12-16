@@ -52,7 +52,8 @@ validation after raw return remains separate from the provider outcome.
 Lazy `with_streaming_response` managers are outside this guarantee.
 
 A loop break pauses capture. Resume the same stream or close it explicitly.
-If a provider later times out, the trace retains reported usage and any
+If a provider later times out, the trace keeps observed finish metadata,
+reported usage and any
 enabled text already received. It remains an error and supplies no measured
 response outcome. Dropping an
 unconsumed, unclosed stream does not guarantee trace persistence. Before a
