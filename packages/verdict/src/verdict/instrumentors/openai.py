@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from verdict.instrumentors.base import (
+    AsyncStreamIterator,
     BaseInstrumentor,
+    StreamIterator,
     apply_routing_context,
     buffered_output,
     capture_stream,
@@ -898,7 +900,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
             pass
 
 
-class _StreamingWrapper:
+class _StreamingWrapper(StreamIterator):
     """Pass-through iterator around an OpenAI chat-completions stream.
 
     Yields every upstream chunk unchanged so the caller's streaming UX is
@@ -920,29 +922,9 @@ class _StreamingWrapper:
         self._instr = instr
         self._text_chunks: list[str] = []
         self._tool_call_indexes: set[object] = set()
-        self._usage: Any = None
         self._finish_reason: str | None = None
         self._finalized = False
         self._error: str | None = None
-        self._iterator: Any = None
-        self._finalize_on_iteration = True
-
-    def __iter__(self):
-        try:
-            for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
-
-    def __next__(self):
-        if self._iterator is None:
-            self._iterator = self.__iter__()
-        return next(self._iterator)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -990,7 +972,12 @@ class _StreamingWrapper:
             usage = getattr(chunk, "usage", None)
             if usage is not None:
                 # Final usage chunk (include_usage). choices is typically [].
-                self._usage = usage
+                in_tok = getattr(usage, "prompt_tokens", None)
+                out_tok = getattr(usage, "completion_tokens", None)
+                if in_tok is not None:
+                    self._trace.input_tokens = in_tok
+                if out_tok is not None:
+                    self._trace.output_tokens = out_tok
             choices = getattr(chunk, "choices", None) or []
             if choices:
                 first = choices[0]
@@ -1029,25 +1016,17 @@ class _StreamingWrapper:
         self._trace.latency_ms = (time.perf_counter() - self._t0) * 1000.0
         if is_error:
             self._trace.error = self._error
-            self._instr._safe_persist(self._trace)
-            return
         try:
-            if self._usage is not None:
-                in_tok = getattr(self._usage, "prompt_tokens", None)
-                out_tok = getattr(self._usage, "completion_tokens", None)
-                if in_tok is not None:
-                    self._trace.input_tokens = in_tok
-                if out_tok is not None:
-                    self._trace.output_tokens = out_tok
-            if self._finish_reason is not None:
+            if self._finish_reason is not None and not is_error:
                 self._trace.finish_reason = self._finish_reason
-            record_response_tool_calls(self._trace, len(self._tool_call_indexes))
+            if not is_error or self._tool_call_indexes:
+                record_response_tool_calls(self._trace, len(self._tool_call_indexes))
             self._trace.cost_usd = compute_cost_usd(
                 self._trace.response_model or self._trace.request_model,
                 self._trace.input_tokens,
                 self._trace.output_tokens,
             )
-            if self._instr.client.capture_content:
+            if self._instr.client.capture_content and (not is_error or self._text_chunks):
                 text = "".join(self._text_chunks)
                 self._trace.response_redacted = redact(
                     text,
@@ -1059,31 +1038,8 @@ class _StreamingWrapper:
         self._instr._safe_persist(self._trace)
 
 
-class _AsyncStreamingWrapper(_StreamingWrapper):
+class _AsyncStreamingWrapper(AsyncStreamIterator, _StreamingWrapper):
     """Async variant — supports `async for` and `async with`."""
-
-    def __aiter__(self):
-        if self._iterator is None:
-            self._iterator = self._async_gen()
-        return self._iterator
-
-    async def __anext__(self):
-        return await self.__aiter__().__anext__()
-
-    async def _async_gen(self):
-        try:
-            async for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except asyncio.CancelledError as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
 
     async def __aenter__(self):
         if hasattr(self._inner, "__aenter__"):
@@ -1132,7 +1088,8 @@ class _AsyncStreamingWrapper(_StreamingWrapper):
                 self._error = f"{type(exc).__name__}: {exc}"
             raise
         finally:
-            self._finalize()
+            if self._finalize_on_iteration:
+                self._finalize()
 
     async def close(self) -> None:
         """Match OpenAI AsyncStream's public close surface."""

@@ -51,7 +51,10 @@ give Verdict a supported stream to observe. Application-specific typed
 validation after raw return remains separate from the provider outcome.
 Lazy `with_streaming_response` managers are outside this guarantee.
 
-Consume supported streams completely or close them explicitly. Dropping an
+A loop break pauses capture. Resume the same stream or close it explicitly.
+If a provider later times out, the trace retains reported usage and any
+enabled text already received. It remains an error and supplies no measured
+response outcome. Dropping an
 unconsumed, unclosed stream does not guarantee trace persistence. Before a
 live demonstration, run the repository's live capture check with only the
 providers actually configured and retain its named entry-point results.

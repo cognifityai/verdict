@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import asyncio
 import inspect
 import logging
 import time
@@ -186,6 +187,61 @@ def safe_persist_trace(client: VerdictClient, trace: Trace) -> None:
             (time.perf_counter() - started) * 1000.0,
             failed=failed,
         )
+
+
+class StreamIterator:
+    """Keep the SDK cursor across loop breaks. Only its end settles capture."""
+
+    _iterator: Any = None
+    _finalize_on_iteration = True
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            if self._iterator is None:
+                self._iterator = iter(self._inner)
+            item = next(self._iterator)
+        except StopIteration:
+            if self._finalize_on_iteration:
+                self._finalize()
+            raise
+        except Exception as exc:
+            self._iteration_failed(exc)
+            raise
+        if not self._finalized:
+            self._on_chunk(item)
+        return item
+
+    def _iteration_failed(self, exc: BaseException) -> None:
+        if self._error is None:
+            self._error = f"{type(exc).__name__}: {exc}"
+        if self._finalize_on_iteration:
+            self._finalize()
+
+
+class AsyncStreamIterator:
+    """Async cursor for the same stream owners, including task cancellation."""
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            if self._iterator is None:
+                self._iterator = aiter(self._inner)
+            item = await anext(self._iterator)
+        except StopAsyncIteration:
+            if self._finalize_on_iteration:
+                self._finalize()
+            raise
+        except (asyncio.CancelledError, Exception) as exc:
+            self._iteration_failed(exc)
+            raise
+        if not self._finalized:
+            self._on_chunk(item)
+        return item
 
 
 def _native_envelope(value: Any) -> bool:

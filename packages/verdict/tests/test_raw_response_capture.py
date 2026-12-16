@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from contextlib import AsyncExitStack
@@ -26,11 +27,11 @@ async def _resolve(value):
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "responses", "messages"])
-@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("stream", "pause"), [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_default_raw_parse_is_cached_and_durable(
-    tmp_path, endpoint, stream, asynchronous, enabled,
+    tmp_path, endpoint, stream, pause, asynchronous, enabled,
 ):
     requests = []
 
@@ -65,6 +66,17 @@ async def test_default_raw_parse_is_cached_and_durable(
         assert await _resolve(raw.parse()) is result
         if stream:
             assert not storage.list_traces()
+            if pause:
+                if asynchronous:
+                    async for _ in result:
+                        break
+                    # Allow async generator cleanup to run before resuming.
+                    await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                else:
+                    for _ in result:
+                        break
+                assert not storage.list_traces()
             chunks = [chunk async for chunk in result] if asynchronous else list(result)
             assert chunks
             await _resolve(result.close())
@@ -194,3 +206,66 @@ def test_raw_parse_after_uninstall_cannot_write_to_replacement(tmp_path):
         assert not old.list_traces()
     finally:
         old.close()
+
+
+def test_usage_is_observed_before_the_caller_changes_the_returned_chunk(tmp_path):
+    with _real_openai_client(tmp_path, "usage") as (_, provider, store):
+        raw = provider.chat.completions.with_raw_response.create(
+            **_CHAT, stream=True, stream_options={"include_usage": True},
+        )
+        for chunk in raw.parse():
+            if chunk.usage:
+                assert (chunk.usage.prompt_tokens, chunk.usage.completion_tokens) == (2, 1)
+                chunk.usage.prompt_tokens = 31
+                chunk.usage.completion_tokens = 24
+        [trace] = store.list_traces()
+        assert (trace.input_tokens, trace.output_tokens) == (2, 1)
+
+
+@pytest.mark.parametrize("messages", [False, True])
+def test_transport_failure_after_usage_retains_observations_and_error(tmp_path, messages):
+    import verdict
+    from test_provider_scalar_persistence import _anthropic_transport_module
+    from verdict.monitoring import trace_monitor_units
+
+    sdk = pytest.importorskip("anthropic" if messages else "openai")
+    http = _anthropic_transport_module(sdk)
+    attempts = []
+
+    class Interrupted(http.SyncByteStream):
+        def __iter__(self):
+            yield self.body
+            raise http.ReadTimeout("timeout after usage")
+
+    def reply(request):
+        attempts.append(request.url.path)
+        stream = Interrupted()
+        body = _provider_response(request).content
+        stream.body = body.partition(b"event: message_stop" if messages else b"data: [DONE]")[0]
+        return http.Response(200, headers={"content-type": "text/event-stream"}, stream=stream)
+
+    db = tmp_path / "timeout.db"
+    verdict.init(storage=f"sqlite:///{db}", instrumentors=[sdk.__name__], capture_content=True)
+    try:
+        with http.Client(transport=http.MockTransport(reply)) as client:
+            factory = sdk.Anthropic if messages else sdk.OpenAI
+            provider = factory(api_key="test", base_url="http://provider.test/v1",
+                               http_client=client, max_retries=0)
+            api = provider.messages if messages else provider.chat.completions
+            options = {"max_tokens": 8} if messages else {"stream_options": {"include_usage": True}}
+            raw = api.with_raw_response.create(**_CHAT, stream=True, **options)
+            with pytest.raises((sdk.APITimeoutError, http.ReadTimeout)):
+                list(raw.parse())
+    finally:
+        verdict.shutdown()
+    assert len(attempts) == 1
+    reopened = SQLiteStorage(str(db))
+    try:
+        [trace] = reopened.list_traces()
+        assert trace.error and trace.response_redacted.startswith("OK")
+        assert (trace.input_tokens, trace.output_tokens) == (2, 3 if messages else 1)
+        [unit] = trace_monitor_units([trace])
+        assert unit.metrics["provider_error"]
+        assert "response_empty" not in unit.metrics
+    finally:
+        reopened.close()
