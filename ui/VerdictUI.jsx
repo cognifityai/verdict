@@ -187,11 +187,13 @@ function useDashboardData() {
     ...state,
     load: (evaluatorId) => load(evaluatorId, 0, state.traceJudgeStatus, state.traceId, reportDays, state.traceDate),
     loadTracePage: (traceOffset) => load(state.snapshot.evaluation?.selectedId || null, traceOffset, state.traceJudgeStatus, state.traceId, reportDays, state.traceDate),
-    loadTraceFilter: (traceJudgeStatus, traceId = null, traceDate = null) => {
-      const selectedOnCurrentPage = traceId && traceJudgeStatus === state.traceJudgeStatus
+    loadTraceFilter: (traceJudgeStatus, traceId = null, traceDate = null, evaluatorId = null) => {
+      const selected = state.snapshot.evaluation?.selectedId || null;
+      const selectedOnCurrentPage = (!evaluatorId || evaluatorId === selected)
+        && traceId && traceJudgeStatus === state.traceJudgeStatus
         && traceDate === state.traceDate
         && state.snapshot.samples?.some((sample) => sample.trace_id === traceId);
-      return load(state.snapshot.evaluation?.selectedId || null,
+      return load(evaluatorId || selected,
         selectedOnCurrentPage ? state.traceOffset : 0, traceJudgeStatus, traceId, reportDays, traceDate);
     },
     reload: (days = reportDays) => load(state.snapshot.evaluation?.selectedId || null, state.traceOffset, state.traceJudgeStatus, state.traceId, days, state.traceDate),
@@ -479,25 +481,33 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
     window.addEventListener("hashchange", restore);
     return () => { window.removeEventListener("popstate", restore); window.removeEventListener("hashchange", restore); };
   }, [DATA.meta]);
+  // Calls has one request owner. A separate evaluator load would cancel the
+  // filtered request and restore the previous page's filters.
   const traceFilterCallback = useRef(onTraceFilterChange);
+  const loadCalls = () => traceFilterCallback.current?.(
+    route.traceJudgeStatus, route.traceId, route.traceDate || null, ...(route.evaluatorId ? [route.evaluatorId] : []),
+  );
   useEffect(() => { traceFilterCallback.current = onTraceFilterChange; }, [onTraceFilterChange]);
   useEffect(() => {
     if (source === "live" && route.tab === "explore" && route.section === "calls" && traceFilterCallback.current) {
-      traceFilterCallback.current(route.traceJudgeStatus, route.traceId, route.traceDate || null);
+      loadCalls();
     }
-  }, [route.section, route.tab, route.traceId, route.traceJudgeStatus, route.traceDate, source]);
+  }, [route.section, route.tab, route.traceId, route.traceJudgeStatus, route.traceDate, route.evaluatorId, source]);
   const evaluation = DATA.evaluation || { status: "empty", selectedId: null, availableIdentities: [] };
   const evaluatorRelevant = (tab === "evaluate" && route.section === "results")
     || (tab === "explore" && route.section === "calls");
   const evaluatorCallback = useRef(onEvaluatorChange);
   useEffect(() => { evaluatorCallback.current = onEvaluatorChange; }, [onEvaluatorChange]);
   useEffect(() => {
-    if (source === "live" && evaluatorRelevant && route.evaluatorId && evaluation.selectedId !== route.evaluatorId) {
+    if (source === "live" && tab === "evaluate" && evaluatorRelevant && route.evaluatorId && evaluation.selectedId !== route.evaluatorId) {
       evaluatorCallback.current?.(route.evaluatorId);
     }
-  }, [evaluation.selectedId, evaluatorRelevant, route.evaluatorId, source]);
+  }, [evaluation.selectedId, evaluatorRelevant, route.evaluatorId, tab, source]);
   const evaluatorSelectionNeeded = ["selection_required", "invalid_selection"].includes(evaluation.status);
-  const traceFilterMatches = (route.traceDate || null) === (loadedTraceFilter.traceDate || null)
+  const evaluatorMismatch = route.evaluatorId && evaluation.selectedId !== route.evaluatorId;
+  const callsUnavailable = !reloading && (loadError || evaluatorMismatch);
+  const traceFilterMatches = !evaluatorMismatch
+    && (route.traceDate || null) === (loadedTraceFilter.traceDate || null)
     && route.traceJudgeStatus === loadedTraceFilter.traceJudgeStatus
     && (route.traceId || null) === (loadedTraceFilter.traceId || null);
   const boundedResources = Object.entries(DATA.truncation?.resources || {})
@@ -608,7 +618,7 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
             </div>
             <select aria-label="Evaluator identity" value={evaluation.selectedId || ""}
               disabled={reloading}
-              onChange={(event) => { const evaluatorId = event.target.value; commitRoute({ ...route, evaluatorId }); onEvaluatorChange(evaluatorId); }}
+              onChange={(event) => commitRoute({ ...route, evaluatorId: event.target.value })}
               className="text-xs px-3 py-2 border max-w-full"
               style={{ color: C.text, background: C.panel, borderColor: C.border, borderRadius: 3 }}>
               <option value="" disabled>Select an evaluator</option>
@@ -676,7 +686,7 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
           noticeId={route.noticeId || null}
           onOpenNoticeEvidence={(runId, eventId, recentRevision, recentTurnId) => commitRoute({ ...route, tab: "explore", section: "runs", findingCode: null, runIds: [runId], selectedRunId: runId, focusedTurnId: null, runIdsTruncated: false, eventId: recentRevision ? null : eventId, recentRevision: recentRevision || null, recentTurnId: recentTurnId || null, recentEventId: recentRevision ? eventId : null })}
           onSelectRun={(runId) => commitRoute({ ...route, selectedRunId: runId,
-            focusedTurnId: null, noticeId: null, recentRevision: null, recentTurnId: null, recentEventId: null })}
+            eventId: null, focusedTurnId: null, noticeId: null, recentRevision: null, recentTurnId: null, recentEventId: null })}
           onOpenRelatedRun={(runId) => commitRoute({ ...route, tab: "explore", section: "runs", findingCode: null, runIds: [runId], selectedRunId: runId, focusedTurnId: null, runIdsTruncated: false, eventId: null, noticeId: null })}
           onOpenFollowup={openFollowupReview}
           onBrowseRecordedGroup={({ agentName, sourceKind }) => commitRoute({
@@ -698,10 +708,10 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
             Loading model calls…
           </p></Panel>}
         {tab === "explore" && route.section === "calls" && source === "live" && !traceFilterMatches
-          && <Panel className="p-5"><p role={loadError && !reloading ? "alert" : "status"} className="text-sm" style={{ color: loadError && !reloading ? C.amber : C.sub }}>
-            {loadError && !reloading ? "Could not load calls for the selected filter. The previous result is hidden." : "Loading calls for the selected filter…"}
-          </p>{loadError && !reloading && <button type="button" className="mt-3 text-sm underline" style={{ color: C.accent }}
-            onClick={() => onTraceFilterChange?.(route.traceJudgeStatus, route.traceId, route.traceDate || null)}>Retry loading calls</button>}</Panel>}
+          && <Panel className="p-5"><p role={callsUnavailable ? "alert" : "status"} className="text-sm" style={{ color: callsUnavailable ? C.amber : C.sub }}>
+            {callsUnavailable ? "Could not load calls for the selected filter. The previous result is hidden." : "Loading calls for the selected filter…"}
+          </p>{callsUnavailable && <button type="button" className="mt-3 text-sm underline" style={{ color: C.accent }}
+            onClick={loadCalls}>Retry loading calls</button>}</Panel>}
         {tab === "explore" && route.section === "calls" && source === "live" && traceFilterMatches && <Traces key={evaluation.selectedId || "none"} data={DATA} source={source}
           traceOffset={traceOffset} reloading={reloading} onTracePageChange={onTracePageChange}
           judgeStatus={route.traceJudgeStatus} selectedTraceId={route.traceId} traceDate={route.traceDate || null}
@@ -716,7 +726,7 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
           }} />}
         {tab === "explore" && route.section === "compare" && <><MatchedConversationCompare configUrl={mountedConfigUrl()} source={source} /><Compare data={DATA} source={source} /></>}
         {tab === "evaluate" && route.section === "results" && <Judge data={DATA} onOpenOperations={operationsUrl ? () => commitRoute({ ...route, tab: "settings", section: "integrations" }) : null} />}
-        {tab === "evaluate" && route.section === "lab" && <EvaluatorLab configUrl={mountedConfigUrl()} selection={evaluationSelection} onClearSelection={() => setEvaluationSelection(null)} onOpenEvaluated={(evaluatorId) => { onEvaluatorChange?.(evaluatorId); commitRoute({ ...route, tab: "explore", section: "calls", evaluatorId, traceJudgeStatus: "judged", traceId: null }); }} />}
+        {tab === "evaluate" && route.section === "lab" && <EvaluatorLab configUrl={mountedConfigUrl()} selection={evaluationSelection} onClearSelection={() => setEvaluationSelection(null)} onOpenEvaluated={(evaluatorId) => commitRoute({ ...route, tab: "explore", section: "calls", evaluatorId, traceJudgeStatus: "judged", traceId: null, traceDate: null })} />}
         {tab === "evaluate" && route.section === "cases" && <Experiments root={mountedConfigUrl().replace(/\/api\/config$/, "")} draft={caseDraft} />}
         {tab === "evaluate" && route.section === "inspect" && <InspectLab configUrl={mountedConfigUrl()} />}
         {tab === "evaluate" && route.section === "review" && <ControlCenter section="review" configUrl={mountedConfigUrl()} onNavigate={(target) => navigateWorkflow(commitRoute, route, target)} />}
