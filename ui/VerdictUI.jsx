@@ -1025,8 +1025,8 @@ function TraceDetail({ s, onClose, onEvaluate = null, source = "loading" }) {
             <TraceFact label="Judge evidence" value={facts.judgeEligible ? "Eligible" : evidenceReason || "Not evaluable"} />
             <TraceFact label="Prompt evidence" value={facts.promptPresent ? "Present" : "Missing"} />
             <TraceFact label="Response evidence" value={facts.responsePresent ? "Present" : toolOnlyResponse ? "No assistant text (tool use)" : "Missing"} />
-            <TraceFact label="Response length" value={facts.responseCharacters == null ? "Unavailable" : `${facts.responseCharacters} characters`} />
             {s.responseComplete !== false && <>
+              <TraceFact label="Response length" value={facts.responseCharacters == null ? "Unavailable" : `${facts.responseCharacters} characters`} />
               <TraceFact label="Valid JSON" value={factFlag(facts.validJson)} />
               <TraceFact label="Refusal signature" value={factFlag(facts.refusalSignature, "Detected", "Not detected")} />
               <TraceFact label="Apology start" value={factFlag(facts.apologyStart, "Detected", "Not detected")} />

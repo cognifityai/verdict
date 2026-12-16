@@ -42,11 +42,16 @@ def response_is_terminal(*, tags: object, finish_reason: object) -> bool:
             and isinstance(tags, dict) and tags.get(_STREAM, "complete") == "complete")
 
 
+def _legacy_text(tags: object, finish_reason: object) -> bool:
+    return (finish_reason is None and isinstance(tags, dict)
+            and _STREAM not in tags and RESPONSE_TOOL_CALLS_TAG not in tags)
+
+
 def response_admits_judgment(*, tags: object, finish_reason: object) -> bool:
     """Older text imports can be judged independently of native finish metadata."""
-    if finish_reason is None and isinstance(tags, dict):
-        return _STREAM not in tags and RESPONSE_TOOL_CALLS_TAG not in tags
-    return response_is_terminal(tags=tags, finish_reason=finish_reason)
+    return _legacy_text(tags, finish_reason) or response_is_terminal(
+        tags=tags, finish_reason=finish_reason,
+    )
 
 
 # The same closed vocabulary is used in both current-judgment views. Never
@@ -169,11 +174,16 @@ def deterministic_trace_facts(
         error=error, prompt=prompt, response=response, ended_at=ended_at,
         finish_reason=finish_reason, tags=tags,
     )
-    response_text = response if isinstance(response, str) else None
-    # Preserve literal text and length even when there is no completed answer.
-    inspect_text = response_present and reason != "response_incomplete"
-    if tags is not None and (error is not None or ended_at is None):
-        inspect_text = False
+    # Older text-only APIs expose literal character counts. An explicit
+    # unfinished capture cannot supply any completion-dependent fact.
+    legacy = _legacy_text({} if tags is None else tags, finish_reason)
+    complete = (error is None and ended_at is not None
+                and response_is_terminal(tags=tags, finish_reason=finish_reason))
+    response_text = response if isinstance(response, str) and (complete or legacy) else None
+    # The text-only helper also accepts arbitrary snippets without a trace.
+    inspect_text = text_is_present(response_text) and (
+        tags is None or (error is None and ended_at is not None)
+    )
     return {
         "provider_outcome": "failed" if error is not None else "no_error_recorded",
         "prompt_present": prompt_present,
