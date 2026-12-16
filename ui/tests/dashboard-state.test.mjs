@@ -4783,6 +4783,9 @@ test("an exact scoped preview reopens a saved result without another judge call"
   });
   tree = render(ui.ScopedEvaluate, hooks, props);
   assert.doesNotMatch(textOf(tree), /correction\s*:\s+fail/);
+  assert.match(textOf(tree), /selection or check changed.*preview again/i);
+  assert.doesNotMatch(textOf(tree), /saved review for this exact evidence/i);
+  assert.equal(requests.length, 5);
 });
 
 test("blocked adjacent review gives a concrete local next step without enabling a judge", async () => {
