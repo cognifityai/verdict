@@ -10,6 +10,7 @@ the product is refined.
 
 - Local history reports a source conflict when two owners claim the same
   linked Claude trace. The original evidence and links remain intact.
+  Usage treats pending and rejected histories as gaps in the displayed window.
 
 - Incomplete responses no longer contribute measured blank, refusal or
   structural rates. Current scores exclude explicitly incomplete evidence
