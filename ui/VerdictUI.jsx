@@ -944,7 +944,8 @@ function TraceDetail({ s, onClose, onEvaluate = null, source = "loading" }) {
   const hasPrompt = s.prompt_redacted != null;
   const hasResponse = s.response_redacted != null;
   const traceErrorRecorded = s.providerStatus === "provider_error" || s.error != null;
-  const toolOnlyResponse = !hasResponse && hasPrompt && !traceErrorRecorded && s.finish_reason === "tool_use";
+  const toolOnlyResponse = !s.response_redacted && hasPrompt && !traceErrorRecorded
+    && (s.responseHasToolCalls ?? s.finish_reason === "tool_use");
   const contentLabel = hasPrompt && hasResponse
     ? "Content captured"
     : hasContent
@@ -958,6 +959,7 @@ function TraceDetail({ s, onClose, onEvaluate = null, source = "loading" }) {
   const evidenceReason = {
     provider_call_failed: "Provider call failed",
     trace_unfinished: "Call unfinished; response may be partial",
+    response_incomplete: "No completed response",
     prompt_not_captured: "Prompt evidence missing",
     response_not_captured: toolOnlyResponse ? "No assistant text (tool use)" : "Response evidence missing",
   }[facts?.notEvaluableReason] || facts?.notEvaluableReason;
@@ -999,7 +1001,10 @@ function TraceDetail({ s, onClose, onEvaluate = null, source = "loading" }) {
         <div>
           <div className="text-xs mb-1" style={{ color: C.faint }}>RESPONSE</div>
           <div className="text-sm p-2.5" style={{ background: C.panel2, color: C.sub, border: `1px solid ${C.border}`, borderRadius: 3, lineHeight: 1.5 }}>
-            {s.response_redacted == null ? (toolOnlyResponse ? "This model call returned tool calls without assistant text." : hasContent ? "Response was not captured for this trace." : "Not available for this historical metadata-only trace.") : (s.response_redacted || "Captured response was empty.")}
+            {toolOnlyResponse ? "This model call returned tool calls without assistant text."
+              : s.response_redacted == null ? (hasContent ? "Response was not captured for this trace." : "Not available for this historical metadata-only trace.")
+              : s.response_redacted || (s.responseComplete === false ? "No completed text was captured." : "Captured response was empty.")}
+            {s.responseComplete === false && <p className="mt-2" style={{ color: C.amber }}>Completion unavailable. Excluded from response metrics.</p>}
           </div>
         </div>
         {s.error && (
@@ -1021,10 +1026,12 @@ function TraceDetail({ s, onClose, onEvaluate = null, source = "loading" }) {
             <TraceFact label="Prompt evidence" value={facts.promptPresent ? "Present" : "Missing"} />
             <TraceFact label="Response evidence" value={facts.responsePresent ? "Present" : toolOnlyResponse ? "No assistant text (tool use)" : "Missing"} />
             <TraceFact label="Response length" value={facts.responseCharacters == null ? "Unavailable" : `${facts.responseCharacters} characters`} />
-            <TraceFact label="Valid JSON" value={factFlag(facts.validJson)} />
-            <TraceFact label="Refusal signature" value={factFlag(facts.refusalSignature, "Detected", "Not detected")} />
-            <TraceFact label="Apology start" value={factFlag(facts.apologyStart, "Detected", "Not detected")} />
-            <TraceFact label="Hedge phrases" value={facts.hedgePhrases == null ? "Unavailable" : facts.hedgePhrases} />
+            {s.responseComplete !== false && <>
+              <TraceFact label="Valid JSON" value={factFlag(facts.validJson)} />
+              <TraceFact label="Refusal signature" value={factFlag(facts.refusalSignature, "Detected", "Not detected")} />
+              <TraceFact label="Apology start" value={factFlag(facts.apologyStart, "Detected", "Not detected")} />
+              <TraceFact label="Hedge phrases" value={facts.hedgePhrases == null ? "Unavailable" : facts.hedgePhrases} />
+            </>}
             <TraceFact label="Operation" value={s.operation || "Unavailable"} />
             <TraceFact label="Finish reason" value={s.finish_reason || "Unavailable"} />
             <TraceFact label="Tokens" value={`${s.input_tokens ?? "—"} in / ${s.output_tokens ?? "—"} out`} />

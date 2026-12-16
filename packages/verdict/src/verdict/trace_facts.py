@@ -26,15 +26,32 @@ RESPONSE_TOOL_CALLS_TAG = "verdict.response_tool_calls"
 _TOOL_CALL_FINISH_REASONS = frozenset({"tool_calls", "tool_use", "function_call", "tool_call"})
 
 
-# OpenAI Responses reports its lifecycle status where other providers report a
-# stop reason, so an empty "completed" response may have been a tool call.
-_STATUS_ONLY_FINISH_REASONS = frozenset({"completed", "in_progress", "queued"})
-# Output limits and content filters can stop an answer before it is produced.
-# Responses capture preserves incomplete_details.reason (max_output_tokens or
-# content_filter) rather than only the generic incomplete lifecycle status.
-_CUT_OFF_FINISH_REASONS = frozenset({
-    "incomplete", "length", "max_tokens", "max_output_tokens", "content_filter",
-})
+_TERMINAL_REASONS = _TOOL_CALL_FINISH_REASONS | {
+    "stop", "end_turn", "completed", "stop_sequence", "refusal", "finishreason.stop",
+}
+_STREAM = "verdict.stream_completion"
+
+
+def _reason(value: object) -> str:
+    return value.strip(" ").lower() if isinstance(value, str) else ""
+
+
+def response_is_terminal(*, tags: object, finish_reason: object) -> bool:
+    """Positive evidence for completion-dependent content measurements."""
+    return (_reason(finish_reason) in _TERMINAL_REASONS
+            and isinstance(tags, dict) and tags.get(_STREAM, "complete") == "complete")
+
+
+def response_admits_judgment(*, tags: object, finish_reason: object) -> bool:
+    """Older text imports can be judged independently of native finish metadata."""
+    if finish_reason is None and isinstance(tags, dict):
+        return _STREAM not in tags and RESPONSE_TOOL_CALLS_TAG not in tags
+    return response_is_terminal(tags=tags, finish_reason=finish_reason)
+
+
+# The same closed vocabulary is used in both current-judgment views. Never
+# interpolate a stored or user-supplied finish reason in a view definition.
+TERMINAL_REASON_SQL = ", ".join(repr(value) for value in sorted(_TERMINAL_REASONS))
 
 
 def _recorded_tool_call_count(tags: object) -> int | None:
@@ -49,7 +66,7 @@ def _recorded_tool_call_count(tags: object) -> int | None:
 def response_has_tool_calls(*, tags: object, finish_reason: object) -> bool:
     """Return whether the provider answered with at least one client tool call."""
     count = _recorded_tool_call_count(tags)
-    return (count is not None and count > 0) or finish_reason in _TOOL_CALL_FINISH_REASONS
+    return (count is not None and count > 0) or _reason(finish_reason) in _TOOL_CALL_FINISH_REASONS
 
 
 def response_is_blank(*, response: object, tags: object, finish_reason: object) -> bool | None:
@@ -67,17 +84,11 @@ def response_is_blank(*, response: object, tags: object, finish_reason: object) 
         tags=tags, finish_reason=finish_reason,
     ):
         return False
-    if isinstance(tags, dict) and tags.get("verdict.stream_completion") not in (None, "complete"):
+    if not response_is_terminal(tags=tags, finish_reason=finish_reason):
         return None
-    reason = (finish_reason.rsplit(".", 1)[-1].strip().lower()
-              if isinstance(finish_reason, str) else "")
-    if not reason or reason in _CUT_OFF_FINISH_REASONS or reason in {"queued", "in_progress"}:
+    if _reason(finish_reason) == "completed" and _recorded_tool_call_count(tags) != 0:
         return None
-    if _recorded_tool_call_count(tags) == 0:
-        return True
-    if reason not in _STATUS_ONLY_FINISH_REASONS:
-        return True
-    return None
+    return True
 
 
 def trace_evidence_state(*, error: object, ended_at: object) -> str:
@@ -97,12 +108,17 @@ def text_is_present(value: object) -> bool:
 def trace_evidence_reason(
     *, error: object, prompt: object, response: object,
     ended_at: object = _END_NOT_SUPPLIED,
+    finish_reason: object = None, tags: object = None,
 ) -> str | None:
     """Return the first reason a trace is not eligible for response judging."""
     if error is not None:
         return "provider_call_failed"
     if ended_at is None:
         return "trace_unfinished"
+    if not response_admits_judgment(
+        tags={} if tags is None else tags, finish_reason=finish_reason,
+    ):
+        return "response_incomplete"
     if not text_is_present(prompt):
         return "prompt_not_captured"
     if not text_is_present(response):
@@ -144,14 +160,20 @@ def deterministic_trace_facts(
     prompt: object,
     response: object,
     ended_at: object = _END_NOT_SUPPLIED,
+    finish_reason: object = None, tags: object = None,
 ) -> dict[str, object]:
     """Return bounded, judge-free facts for one stored LLM trace."""
     prompt_present = text_is_present(prompt)
     response_present = text_is_present(response)
     reason = trace_evidence_reason(
         error=error, prompt=prompt, response=response, ended_at=ended_at,
+        finish_reason=finish_reason, tags=tags,
     )
     response_text = response if isinstance(response, str) else None
+    # Preserve literal text and length even when there is no completed answer.
+    inspect_text = response_present and reason != "response_incomplete"
+    if tags is not None and (error is not None or ended_at is None):
+        inspect_text = False
     return {
         "provider_outcome": "failed" if error is not None else "no_error_recorded",
         "prompt_present": prompt_present,
@@ -159,8 +181,8 @@ def deterministic_trace_facts(
         "judge_eligible": reason is None,
         "not_evaluable_reason": reason,
         "response_characters": len(response_text) if response_text is not None else None,
-        "valid_json": is_valid_json(response_text) if response_present else None,
-        "refusal_signature": is_refusal(response_text) if response_present else None,
-        "apology_start": is_apology_start(response_text) if response_present else None,
-        "hedge_phrases": count_hedges(response_text) if response_present else None,
+        "valid_json": is_valid_json(response_text) if inspect_text else None,
+        "refusal_signature": is_refusal(response_text) if inspect_text else None,
+        "apology_start": is_apology_start(response_text) if inspect_text else None,
+        "hedge_phrases": count_hedges(response_text) if inspect_text else None,
     }

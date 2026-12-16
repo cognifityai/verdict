@@ -160,7 +160,8 @@ function MetricComparisonCard({
       <div>
         {metric.group_id && <div className="text-xs mb-1" style={{ color: "#94a39d" }}>Group: <span title={metric.group_id}>{group?.label || metric.group_id}</span></div>}
         <div className="font-semibold">{metricLabel(metric.metric)}</div>
-        {metric.metric === "response_empty" && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>A reply with no answer text and no tool call. This is a capture pattern, not whether the agent succeeded.</div>}
+        {metric.metric === "response_empty" && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>A completed reply with no answer text and no tool call. A change in this rate alone cannot establish task success.</div>}
+        {["response_empty", "refusal_signature"].includes(metric.metric) && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>Only completed responses with captured content count. Partial, cut-off and unknown outcomes are excluded.</div>}
       </div>
       {metric.alert && <span className="text-xs font-mono px-2 py-1" style={{ color: signalColor, background: textOnly ? "rgba(242,184,75,.1)" : regression ? "rgba(255,107,107,.1)" : "rgba(78,225,170,.1)", borderRadius: 2 }}>{textOnly ? "TEXT PATTERN CHANGED" : regression ? "REGRESSION" : "IMPROVEMENT"}</span>}
     </div>

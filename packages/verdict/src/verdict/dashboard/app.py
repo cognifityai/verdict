@@ -85,7 +85,12 @@ from verdict.normalized_evidence import (
 from verdict.redaction import redact, redact_structure, sanitize_agent_event_attributes
 from verdict.storage.sqlite import sqlite_path
 from verdict.telemetry.model import safe_tenant_id
-from verdict.trace_facts import deterministic_trace_facts, trace_evidence_state
+from verdict.trace_facts import (
+    deterministic_trace_facts,
+    response_has_tool_calls,
+    response_is_terminal,
+    trace_evidence_state,
+)
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -2336,6 +2341,10 @@ def build_agent_turn_analysis(
     return redacted
 
 
+def _trace_tags_column(columns: set[str]) -> str:
+    return "tags_json" if "tags_json" in columns else ("tags" if "tags" in columns else "NULL")
+
+
 def build_agent_insights_bundle(
     storage: str | os.PathLike[str], *, tenant: str, scan_limit: int = 10_000,
     _include_input_fingerprint: bool = False,
@@ -2400,10 +2409,11 @@ def build_agent_insights_bundle(
                 (tenant,),
             ).fetchone()
             trace_available = int(trace_count_row["count"] if trace_count_row else 0)
+            tags_column = _trace_tags_column(session.columns("traces"))
             trace_rows = list(session.execute(
                 "SELECT provider, request_model, operation, finish_reason, input_tokens, "
                 "output_tokens, latency_ms, cost_usd, error, prompt_redacted, "
-                "response_redacted, ended_at "
+                f"response_redacted, ended_at, {tags_column} AS response_tags "
                 f"FROM traces WHERE {trace_tenant_predicate} "  # nosec B608 -- fixed predicate
                 "ORDER BY started_at ASC, trace_id ASC LIMIT ?",
                 (tenant, scan_limit),
@@ -2450,7 +2460,9 @@ def build_agent_insights_bundle(
                     metrics["cost_microusd"] += round(float(cost) * 1_000_000)
                 prompt = trace["prompt_redacted"]
                 response = trace["response_redacted"]
+                tags = _json_value(trace["response_tags"], {})
                 facts = deterministic_trace_facts(
+                    tags=tags, finish_reason=trace["finish_reason"],
                     error=trace["error"], prompt=prompt, response=response,
                     ended_at=trace["ended_at"],
                 )
@@ -2463,6 +2475,10 @@ def build_agent_insights_bundle(
                     trace_evidence["judge_eligible"] += 1
                 if facts["response_present"]:
                     behavior["captured_responses"] += 1
+                if (facts["response_present"] and trace["error"] is None
+                        and trace["ended_at"] is not None
+                        and response_is_terminal(tags=tags, finish_reason=trace["finish_reason"])):
+                    behavior["measured_responses"] += 1
                     behavior["response_characters"] += int(
                         facts["response_characters"] or 0
                     )
@@ -2780,9 +2796,10 @@ def build_agent_insights_bundle(
                 "findingRuns": sum(finding_counts.values()),
                 "findingTypes": len({code for code, _ in finding_counts}),
                 "capturedResponses": behavior["captured_responses"],
+                "measuredResponses": behavior["measured_responses"],
                 "averageResponseCharacters": (
-                    round(behavior["response_characters"] / behavior["captured_responses"], 1)
-                    if behavior["captured_responses"] else None
+                    round(behavior["response_characters"] / behavior["measured_responses"], 1)
+                    if behavior["measured_responses"] else None
                 ),
                 "refusals": behavior["refusals"],
                 "apologyStarts": behavior["apology_starts"],
@@ -2869,7 +2886,7 @@ def _empty_agent_insights() -> dict:
             "agentTurnListPriceUsd": None, "agentTurnsPriced": 0, "agentTurnsUnpriced": 0,
         },
         "behavior": {
-            "findingRuns": 0, "findingTypes": 0, "capturedResponses": 0,
+            "findingRuns": 0, "findingTypes": 0, "capturedResponses": 0, "measuredResponses": 0,
             "averageResponseCharacters": None, "refusals": 0,
             "apologyStarts": 0, "hedges": 0, "validJsonResponses": 0,
         },
@@ -3152,6 +3169,7 @@ def _trace_samples(
     cluster_select: str,
     operation_select: str,
     ended_at_select: str,
+    tags_column: str,
     judg_by_trace: dict[str, dict[str, Any]],
     t0: datetime,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[str]]:
@@ -3211,7 +3229,7 @@ def _trace_samples(
         f"{cluster_select}, {operation_select}, "  # nosec B608
         "input_tokens, output_tokens, "
         "latency_ms, cost_usd, finish_reason, started_at, "
-        f"{ended_at_select}, "
+        f"{ended_at_select}, {tags_column} AS response_tags, "
         f"{bounded_column('prompt_redacted')}, "
         f"{bounded_column('response_redacted')}, "
         f"{bounded_column('error')} "
@@ -3227,6 +3245,7 @@ def _trace_samples(
     samples: list[dict[str, Any]] = []
     for row in (rows_by_trace_id[trace_id] for trace_id in sample_trace_ids):
         sample = dict(row)
+        tags = _json_value(sample.pop("response_tags"), {})
         present = {
             field: bool(sample.pop(f"{field}_present"))
             for field in ("prompt_redacted", "response_redacted", "error")
@@ -3285,7 +3304,14 @@ def _trace_samples(
         sample["judgeStatus"] = judgment_status_by_trace.get(
             row["trace_id"], "not_judged"
         )
+        terminal = (not present["error"] and row["ended_at"] is not None
+                    and response_is_terminal(tags=tags, finish_reason=row["finish_reason"]))
+        sample["responseComplete"] = terminal
+        sample["responseHasToolCalls"] = terminal and response_has_tool_calls(
+            tags=tags, finish_reason=row["finish_reason"],
+        )
         facts = None if facts_deferred else deterministic_trace_facts(
+            tags=tags, finish_reason=row["finish_reason"],
             error=row["error"], prompt=row["prompt_redacted"],
             response=row["response_redacted"], ended_at=row["ended_at"],
         )
@@ -3681,9 +3707,7 @@ def _build(
         "operation" if "operation" in trace_columns else "NULL AS operation"
     )
 
-    tags_column = "tags_json" if "tags_json" in trace_columns else (
-        "tags" if "tags" in trace_columns else "NULL"
-    )
+    tags_column = _trace_tags_column(trace_columns)
     service_column = (
         "service_name" if "service_name" in trace_columns else "'' AS service_name"
     )
@@ -4187,7 +4211,7 @@ def _build(
         cluster_labels=cluster_labels,
         cluster_select=cluster_select,
         operation_select=operation_select,
-        ended_at_select=ended_at_column,
+        ended_at_select=ended_at_column, tags_column=tags_column,
         judg_by_trace=judg_by_trace,
         t0=t0,
     )

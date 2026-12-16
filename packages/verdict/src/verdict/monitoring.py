@@ -35,12 +35,9 @@ MAX_MONITOR_GROUP_METRICS = 4_000
 MAX_MONITOR_SNAPSHOT_BYTES = 4_194_304
 MAX_MONITOR_EVIDENCE_UNIT_IDS = 5
 EVIDENCE_FINALIZATION_VERSION = 1
-# Version of the deterministic trace metric definitions. Version 1: a reply
-# with client tool calls is not blank, a reply whose capture cannot rule out a
-# tool call is not measured as blank, and a call with a recorded provider error
-# measures no response metric. A manifest frozen under an older definition must
-# be re-bootstrapped instead of compared with counts computed under this one.
-METRIC_CONTRACT_VERSION = 2
+# Version 3 requires terminal evidence for both response metrics. Older
+# snapshots stay readable, but a comparison needs a new reviewed reference.
+METRIC_CONTRACT_VERSION = 3
 
 
 class MonitorRebootstrapRequired(ValueError):
@@ -464,7 +461,7 @@ class CohortManifest:
             raise ValueError("unsupported evidence finalization version")
         if self.prospective_start_at is not None:
             _aware(self.prospective_start_at, "prospective_start_at")
-        if self.metric_contract_version not in {0, 1, METRIC_CONTRACT_VERSION}:
+        if self.metric_contract_version not in {0, 1, 2, METRIC_CONTRACT_VERSION}:
             raise ValueError("unsupported monitor metric contract version")
 
 
@@ -1429,6 +1426,7 @@ def trace_monitor_units(
     from verdict.structural import is_refusal
     from verdict.trace_facts import (
         response_is_blank,
+        response_is_terminal,
         trace_evidence_reason,
         trace_judge_evidence_digest,
     )
@@ -1442,7 +1440,8 @@ def trace_monitor_units(
             continue
         metrics = {"provider_error": trace.error is not None}
         # A failed call has no model answer to measure; any text is an error notice.
-        if trace.error is None and trace.response_redacted is not None:
+        if (trace.error is None and trace.response_redacted is not None
+                and response_is_terminal(tags=trace.tags, finish_reason=trace.finish_reason)):
             metrics["refusal_signature"] = is_refusal(trace.response_redacted)
             blank = response_is_blank(
                 response=trace.response_redacted,
@@ -1465,7 +1464,7 @@ def trace_monitor_units(
                 error=trace.error,
                 prompt=trace.prompt_redacted,
                 response=trace.response_redacted,
-                ended_at=trace.ended_at,
+                ended_at=trace.ended_at, tags=trace.tags, finish_reason=trace.finish_reason,
             )
             if evidence_reason is not None:
                 evaluator_state = "not_evaluable"

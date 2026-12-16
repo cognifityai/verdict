@@ -560,22 +560,20 @@ The `response_empty` metric means the call returned **no answer text and no
 tool call** for the application to run. A reply that only asks for a tool call
 is not blank. A reply counts as blank only when the capture can rule out an
 omitted tool call and establish completion. A zero tool-call count alone only
-means no call has been observed yet. Empty partial streams, responses with no
-finish reason, and queued or in-progress background responses are left out.
-A completed OpenAI Responses status still needs a recorded zero count to rule
-out an uncaptured tool call. Empty replies cut off by output limits or content
-filtering (including OpenAI `max_output_tokens`, `incomplete`, `length`, and
-`content_filter`, or Anthropic `max_tokens`) are also left out. Observed answer
-text or a client tool call still establishes a nonblank response. Calls with no captured response
-field, and calls with a recorded provider error, are excluded from
-`response_empty` and `refusal_signature`; a provider error is measured only by
-`provider_error`. A significant change in the blank rate is a capture-level
+means no call has been observed yet. Both blank and refusal-language rates
+require captured content and a terminal response. A recorded tool call can
+establish a completed nonblank reply. A completed OpenAI Responses status
+with empty text still needs a recorded zero count to establish a blank.
+Partial streams, pending, canceled, filtered or failed responses, output
+limits, and missing or unrecognized finish reasons contribute to neither
+rate, even if some text arrived. A recorded provider failure still contributes
+to `provider_error`. A significant change in the blank rate is a capture-level
 pattern change, not proof of a quality regression or task failure.
 
 Each frozen cohort records the version of these metric definitions. When a
 definition changes, a monitor whose reference was measured under the earlier
 definition requires a new reviewed reference instead of comparing counts
-computed two different ways. Current metric contract 2 keeps version 0 and 1
+computed two different ways. Current metric contract 3 keeps versions 0, 1 and 2 of the
 history readable, but those references must be rebuilt before new monitoring
 cycles can extend them.
 

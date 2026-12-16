@@ -39,7 +39,7 @@ def _safe_stored_trace(trace) -> bool:
 
     return trace_evidence_reason(
         error=trace.error, prompt=trace.prompt_redacted, response=trace.response_redacted,
-        ended_at=trace.ended_at,
+        ended_at=trace.ended_at, tags=trace.tags, finish_reason=trace.finish_reason,
     ) is None and all(redact_structure(value) == value for value in (
         trace.prompt_redacted, trace.response_redacted,
     ) if value is not None)

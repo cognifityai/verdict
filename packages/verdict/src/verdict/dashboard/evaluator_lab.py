@@ -205,7 +205,7 @@ def _eligibility(trace: Trace) -> str | None:
         error=trace.error,
         prompt=trace.prompt_redacted,
         response=trace.response_redacted,
-        ended_at=trace.ended_at,
+        ended_at=trace.ended_at, tags=trace.tags, finish_reason=trace.finish_reason,
     )
 
 
@@ -753,7 +753,8 @@ def _execute_evaluation(
         except Exception:
             errors += 1
             continue
-        if latest is None or trace_evaluation_fingerprint(latest) != evidence_fingerprint:
+        if (latest is None or _eligibility(latest) is not None
+                or trace_evaluation_fingerprint(latest) != evidence_fingerprint):
             stale += 1
         elif persisted and result.status is JudgmentStatus.COMPLETED:
             completed += 1

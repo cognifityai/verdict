@@ -142,7 +142,11 @@ from verdict.storage.base import (
     _validate_turn_judgment_page,
 )
 from verdict.storage.run_monitor_facts import run_monitor_facts_from_records
-from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
+from verdict.trace_facts import (
+    response_admits_judgment,
+    trace_evaluation_fingerprint,
+    trace_evaluation_owner_prefix,
+)
 
 
 def _run_placement(run) -> RunPlacement:
@@ -1672,7 +1676,8 @@ class InMemoryStorage:
     def _current_judgment(self, judgment: Judgment) -> bool:
         current = self._traces.get(judgment.trace_id)
         return current is not None and (
-            judgment.evaluated_trace_fingerprint == trace_evaluation_fingerprint(current)
+            response_admits_judgment(tags=current.tags, finish_reason=current.finish_reason)
+            and judgment.evaluated_trace_fingerprint == trace_evaluation_fingerprint(current)
         )
 
     def list_judgments_for_cluster(
