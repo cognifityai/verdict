@@ -9314,6 +9314,7 @@ test("partial responses stay readable without measured content or an empty-reply
   assert.match(textOf(tree), /A trade/);
   assert.match(textOf(tree), /Excluded from response metrics/);
   assert.equal(findAll(tree, (node) => node.props.label === "Refusal signature").length, 0);
+  assert.equal(findAll(tree, (node) => node.props.label === "Response length").length, 0);
   assert.doesNotMatch(textOf(detail({ ...sample, response_redacted: "" })), /Captured response was empty/);
   const tool = detail({ ...sample, responseComplete: true, responseHasToolCalls: true,
     finish_reason: "completed", response_redacted: "" });

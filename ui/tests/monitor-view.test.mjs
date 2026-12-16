@@ -98,6 +98,7 @@ test("one eligible provider call is labeled in the singular", async () => {
     configUrl: "/api/config", view: "history", traceCount: 1, totalTraces: 2,
   })`);
   assert.match(html, /1 eligible completed model call</);
+  assert.match(html, /includes ended calls with errors or partial replies/);
 });
 
 test("logical-session preview is explicitly descriptive and has no alert claim", async () => {
@@ -438,4 +439,26 @@ test("run unit offers agent grouping and no evaluator or prospective target", as
     agentRunCount: 12, initialState: {} })`);
   assert.match(html, /<option value="run">Agent run outcomes \(historical, statistical\)<\/option>/);
   assert.match(html, /Minimum change \(percentage points\)/);
+});
+
+test("a stored earlier response contract cannot be activated or described by current rules", async () => {
+  const old = {
+    state: "requires_rebootstrap", policyState: "candidate",
+    rebootstrapReason: "Rebuild the reference with current definitions.",
+    policy: { policy_id: "legacy-response", minimum_reference: 1, grouping_mode: "none" },
+    snapshot: {
+      manifest: { metric_contract_version: 2, reference_unit_ids: ["a"], current_unit_ids: ["b"],
+        reference_summary: { metrics: [{ metric: "response_empty", true_count: 1 }] } },
+      comparison: { status: "no_alert", alpha_threshold: 0.05, metrics: [{ metric: "response_empty", alert: false,
+        reference_value: 1, current_value: 1, effect: 0, reference_n: 1, current_n: 1,
+        p_adjusted: 1, p_value: 1 }], groups: [], metric_coverage: [] },
+    },
+  };
+  const html = await render(`React.createElement(Monitor, {
+    configUrl: "/api/config", view: "history", initialState: { candidate: ${JSON.stringify(old)} }
+  })`);
+  assert.doesNotMatch(html, /Activate reviewed monitor/);
+  assert.doesNotMatch(html, /Only completed responses with captured content/);
+  assert.match(html, /Rebuild the reference with current definitions/);
+  assert.match(html, /Blank reply rate/);
 });

@@ -124,6 +124,10 @@ def _assert_tool_call_reply(storage, expected_calls: int) -> Trace:
     [trace] = storage.list_traces()
     assert trace.tags[RESPONSE_TOOL_CALLS_TAG] == str(expected_calls)
     assert trace.response_redacted in ("", None)
+    from verdict.monitoring import trace_monitor_units
+
+    [unit] = trace_monitor_units([trace])
+    assert unit.metrics["response_empty"] is False
     return trace
 
 
@@ -422,5 +426,36 @@ def test_captured_partial_text_does_not_become_a_measured_response(tmp_path, sta
     assert report["behavior"]["refusals"] == int(eligible)
     [sample] = build_bundle(path, registry_tenant="sample")["samples"]
     assert "tags_json" not in sample
+    assert sample["deterministicFacts"]["responseCharacters"] == (
+        len(trace.response_redacted) if eligible else None
+    )
     assert sample["deterministicFacts"]["judgeEligible"] is eligible
     assert sample["deterministicFacts"]["refusalSignature"] is (True if eligible else None)
+
+
+@pytest.mark.parametrize("kind", ["empty", "tool", "missing", "disabled"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_google_distinguishes_empty_from_unavailable_content(kind: str, stream: bool) -> None:
+    types = pytest.importorskip("google.genai.types")
+    from verdict.instrumentors.google import _StreamingWrapper
+    from verdict.monitoring import trace_monitor_units
+
+    instrumentor, storage = _google_instrumentor(capture_content=kind != "disabled")
+    parts = {"tool": _google_parts(types), "missing": []}.get(kind, [types.Part(text="")])
+    chunk = _google_response(types, parts)
+    trace = Trace(provider="google", request_model="gemini-2.5-flash",
+                  started_at=datetime.now(timezone.utc))
+    if stream:
+        assert list(_StreamingWrapper(iter([chunk]), trace, 0.0, instrumentor)) == [chunk]
+        [stored] = storage.list_traces()
+    else:
+        instrumentor._fill_output(trace, chunk)
+        trace.ended_at = datetime.now(timezone.utc)
+        stored = trace
+    [unit] = trace_monitor_units([stored])
+    if kind in ("empty", "tool"):
+        assert stored.response_redacted == ""
+        assert unit.metrics["response_empty"] == (kind == "empty")
+    else:
+        assert stored.response_redacted is None
+        assert "response_empty" not in unit.metrics
