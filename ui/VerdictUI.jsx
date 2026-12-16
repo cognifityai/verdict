@@ -175,7 +175,8 @@ function useDashboardData() {
   }, []);
 
   useEffect(() => {
-    load();
+    // A direct Calls route starts its complete request in the child effect.
+    if (!activeController.current || activeController.current.signal.aborted) load();
     return () => {
       requestSequence.current += 1;
       if (activeController.current) activeController.current.abort();
@@ -489,10 +490,10 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
   );
   useEffect(() => { traceFilterCallback.current = onTraceFilterChange; }, [onTraceFilterChange]);
   useEffect(() => {
-    if (source === "live" && route.tab === "explore" && route.section === "calls" && traceFilterCallback.current) {
+    if (route.tab === "explore" && route.section === "calls" && traceFilterCallback.current) {
       loadCalls();
     }
-  }, [route.section, route.tab, route.traceId, route.traceJudgeStatus, route.traceDate, route.evaluatorId, source]);
+  }, [route.section, route.tab, route.traceId, route.traceJudgeStatus, route.traceDate, route.evaluatorId]);
   const evaluation = DATA.evaluation || { status: "empty", selectedId: null, availableIdentities: [] };
   const evaluatorRelevant = (tab === "evaluate" && route.section === "results")
     || (tab === "explore" && route.section === "calls");
@@ -505,7 +506,7 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
   }, [evaluation.selectedId, evaluatorRelevant, route.evaluatorId, tab, source]);
   const evaluatorSelectionNeeded = ["selection_required", "invalid_selection"].includes(evaluation.status);
   const evaluatorMismatch = route.evaluatorId && evaluation.selectedId !== route.evaluatorId;
-  const callsUnavailable = !reloading && (loadError || evaluatorMismatch);
+  const callsUnavailable = !reloading && (loadError || (source === "live" && evaluatorMismatch));
   const traceFilterMatches = !evaluatorMismatch
     && (route.traceDate || null) === (loadedTraceFilter.traceDate || null)
     && route.traceJudgeStatus === loadedTraceFilter.traceJudgeStatus
@@ -675,12 +676,12 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
           routedFollowupReview={route.followupReview === true}
           onClearTurnFocus={() => commitRoute({ ...route, focusedTurnId: null })}
           onSelectEvent={(eventId) => commitRoute({ ...route,
-            focusedTurnId: null, eventId })}
+            focusedTurnId: null, eventId, recentRevision: null, recentTurnId: null, recentEventId: null })}
           recentRevision={route.recentRevision || null}
           recentTurnId={route.recentTurnId || null}
           recentEventId={route.recentEventId || null}
           onOpenRecentEvent={({ runId, revision, turnId, eventId }) => commitRoute({
-            ...route, runIds: [runId], selectedRunId: runId, focusedTurnId: null, recentRevision: revision,
+            ...route, runIds: [runId], selectedRunId: runId, focusedTurnId: null, eventId: null, recentRevision: revision,
             recentTurnId: turnId, recentEventId: eventId,
           })}
           noticeId={route.noticeId || null}
@@ -703,16 +704,16 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
           && <Panel className="p-5"><p role="status" className="text-sm" style={{ color: C.sub }}>
             No local store is available. Start capture in Settings, then return to investigate model calls.
           </p></Panel>}
-        {tab === "explore" && route.section === "calls" && source === "loading"
+        {tab === "explore" && route.section === "calls" && source === "loading" && !callsUnavailable
           && <Panel className="p-5"><p role="status" className="text-sm" style={{ color: C.sub }}>
             Loading model calls…
           </p></Panel>}
-        {tab === "explore" && route.section === "calls" && source === "live" && !traceFilterMatches
+        {tab === "explore" && route.section === "calls" && (callsUnavailable || (source === "live" && !traceFilterMatches))
           && <Panel className="p-5"><p role={callsUnavailable ? "alert" : "status"} className="text-sm" style={{ color: callsUnavailable ? C.amber : C.sub }}>
             {callsUnavailable ? "Could not load calls for the selected filter. The previous result is hidden." : "Loading calls for the selected filter…"}
           </p>{callsUnavailable && <button type="button" className="mt-3 text-sm underline" style={{ color: C.accent }}
             onClick={loadCalls}>Retry loading calls</button>}</Panel>}
-        {tab === "explore" && route.section === "calls" && source === "live" && traceFilterMatches && <Traces key={evaluation.selectedId || "none"} data={DATA} source={source}
+        {tab === "explore" && route.section === "calls" && source === "live" && !callsUnavailable && traceFilterMatches && <Traces key={evaluation.selectedId || "none"} data={DATA} source={source}
           traceOffset={traceOffset} reloading={reloading} onTracePageChange={onTracePageChange}
           judgeStatus={route.traceJudgeStatus} selectedTraceId={route.traceId} traceDate={route.traceDate || null}
           onClearDate={() => commitRoute({ ...route, traceDate: null, traceId: null })}

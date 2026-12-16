@@ -185,7 +185,9 @@ offers the exact retained event link when that full projection is available;
 it makes no AI judge call. The recorded-run report leads this view; the
 historical prefix's smaller counts and findings remain under **Historical
 prefix details**. Direct links to a stored prefix event expand the section
-and bring the matching event into view. If the event is missing, the dashboard
+and bring the matching event into view. Recent links scroll to the event in
+the sample pane. A link to both an event and a turn focuses the event.
+If the event is missing, the dashboard
 reports it as unavailable. Use browser Back to return to the previous view.
 The run picker identifies sessions by source and time;
 counts appear in the selected run with their coverage stated. The run header
