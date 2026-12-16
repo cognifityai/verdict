@@ -215,6 +215,14 @@ export function Runs({
   }, [eventOffset, effectiveFocusEventId, focusTurnId, selectedRun?.runId, turnOffset, turnEvaluatorFilter, url]);
 
   useEffect(() => {
+    if (effectiveFocusEventId && detail.runId === selectedRunId && !detail.loading
+        && detail.data?.events?.some((event) => event.eventId === effectiveFocusEventId)
+        && typeof document !== "undefined") {
+      document.getElementById("event-" + effectiveFocusEventId)?.scrollIntoView({ block: "start" });
+    }
+  }, [detail, effectiveFocusEventId, selectedRunId]);
+
+  useEffect(() => {
     if (!routedFollowupReview && focusTurnId && detail.runId === selectedRunId
         && detail.data?.turns?.some((turn) => turn.turnId === focusTurnId)
         && typeof document !== "undefined") {
@@ -760,7 +768,10 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
       {["codex", "claude-code"].includes(run.sourceKind)
         && (run.eventCount >= 1500 || run.sourcePartial || run.evidenceCoverage?.sourcePartial)
         && <RecentLocalEvents url={url} runId={run.runId} recentReference={recentReference} onOpenRecentEvent={onOpenRecentEvent} autoAnalyze={Boolean(findingCode && !focusedFinding && run.sourcePartial)} />}
-      <PrefixShell {...(localPartial ? { "aria-label": "Historical prefix details", className: "mt-5 border p-3", style: { borderColor: color.border } } : {})}>
+      {focusEventId && !selectedEvent && <p role="status" className="mt-4 text-sm" style={{ color: detail.loading ? color.sub : color.amber }}>
+        {detail.loading ? "Loading linked evidence…" : "The selected evidence event is unavailable in this run."}
+      </p>}
+      <PrefixShell key={focusEventId || "prefix"} {...(localPartial ? { open: selectedEvent ? true : undefined, "aria-label": "Historical prefix details", className: "mt-5 border p-3", style: { borderColor: color.border } } : {})}>
       {localPartial && <summary className="cursor-pointer font-semibold">Historical prefix details · {run.eventCount} events</summary>}
       <section className="mt-5" aria-label="Run investigation">
         <h2 className="font-semibold">{focusedFinding ? `What happened: ${findingLabel(focusedFinding.code)}` : "What happened"}</h2>
@@ -798,14 +809,13 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
             <div className="mt-3 space-y-3">{otherRecommendations.map((item) => <div key={item.code} className="text-sm"><strong>{item.action}</strong><div className="text-xs mt-1" style={{ color: color.sub }}>{item.observation}</div></div>)}</div>
           </details>}
         </div>
-        {focusEventId && <div className="mt-5" aria-label="Recorded evidence"><h3 className="font-semibold mb-2">Recorded evidence</h3>
+        {selectedEvent && <div className="mt-5" aria-label="Recorded evidence"><h3 className="font-semibold mb-2">Recorded evidence</h3>
           {linkedEvidenceIds.length > 1 && selectedEvidenceIndex >= 0 && <div className="flex items-center gap-3 text-xs mb-3">
             <button type="button" className="underline disabled:opacity-40" disabled={selectedEvidenceIndex === 0} onClick={() => onFocusEvent(linkedEvidenceIds[selectedEvidenceIndex - 1])}>Previous event</button>
             <span>Event {selectedEvidenceIndex + 1} of {linkedEvidenceIds.length}</span>
             <button type="button" className="underline disabled:opacity-40" disabled={selectedEvidenceIndex === linkedEvidenceIds.length - 1} onClick={() => onFocusEvent(linkedEvidenceIds[selectedEvidenceIndex + 1])}>Next event</button>
           </div>}
-          {selectedEvent ? <EventRow event={selectedEvent} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} focused onOpenTrace={onOpenTrace} />
-            : <p role="status" className="text-sm" style={{ color: detail.loading ? color.sub : color.amber }}>{detail.loading ? "Loading linked evidence…" : "The selected evidence event is unavailable in this run."}</p>}
+          <EventRow event={selectedEvent} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} focused onOpenTrace={onOpenTrace} />
         </div>}
         {otherFindings.length > 0 && <details className="mt-5 border p-3" style={{ borderColor: color.border }}><summary className="cursor-pointer text-sm">Other recorded findings ({otherFindings.length})</summary>
           <div className="mt-3 space-y-2">{otherFindings.map((finding, index) => <button key={`${finding.code}-${index}`} type="button" disabled={!finding.evidenceEventIds?.length} onClick={() => onFocusEvent(finding.evidenceEventIds[0])} className="w-full border p-3 text-left text-sm" style={{ borderColor: color.border }}>{findingLabel(finding.code)} · {findingMessage(finding.message, finding.code)}</button>)}</div>
@@ -875,7 +885,7 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
       {detail.data && focusEventId && !detail.data.events.some((event) => event.eventId === focusEventId)
         && <div role="status" className="text-sm mt-2" style={{ color: color.amber }}>The requested agent event is unavailable in this run.</div>}
       {detail.data && <div className="mt-2 space-y-2">
-        {detail.data.events.map((event) => <EventRow key={event.eventId} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} event={event} focused={event.eventId === (detail.data.focusEventId || focusEventId)} onOpenTrace={onOpenTrace} />)}
+        {detail.data.events.map((event) => <EventRow key={event.eventId} idPrefix="timeline-" root={url.replace(/\/api\/runs$/, "")} runId={run.runId} event={event} focused={event.eventId === (detail.data.focusEventId || focusEventId)} onOpenTrace={onOpenTrace} />)}
         {!detail.data.events.length && <div className="text-sm" style={{ color: color.sub }}>No normalized events were captured for this run.</div>}
         <div className="flex items-center justify-between gap-2 text-xs" style={{ color: color.sub }}><span>Showing {detail.data.page.shown ? detail.data.page.offset + 1 : 0}-{detail.data.page.offset + detail.data.page.shown} of {detail.data.page.available} events.</span><span className="flex gap-2"><button disabled={detail.data.page.offset === 0} onClick={() => onEventPage(Math.max(0, detail.data.page.offset - detail.data.page.limit))} className="border px-3 py-1">Previous</button><button disabled={!detail.data.page.truncated} onClick={() => onEventPage(detail.data.page.offset + detail.data.page.limit)} className="border px-3 py-1">Next</button></span></div>
       </div>}
@@ -1043,6 +1053,7 @@ function EventRow({ event, root, runId, focused = false, onOpenTrace = null, idP
         <div style={{ color: color.sub }}>Evidence IDs</div>
         <div className="font-mono break-all select-all">Run ID {runId}</div>
         <div className="font-mono break-all select-all">Event ID {event.eventId}</div>
+        {event.turnId && <div className="font-mono break-all select-all">Turn ID {event.turnId}</div>}
         <div style={{ color: color.faint }}>Source: {event.provenance} · privacy: {event.privacy}</div>
         {event.producerId && <div style={{ color: color.faint }}>Producer: {event.producerId}{event.producerSequence == null ? "" : ` · sequence ${event.producerSequence}`}</div>}
         {event.omissionReason && <div style={{ color: color.amber }}>Omitted: {event.omissionReason}</div>}

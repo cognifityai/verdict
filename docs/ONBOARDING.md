@@ -184,7 +184,10 @@ local run's quick-view prefix automatically checks its recorded-run report and
 offers the exact retained event link when that full projection is available;
 it makes no AI judge call. The recorded-run report leads this view; the
 historical prefix's smaller counts and findings remain under **Historical
-prefix details**. The run picker identifies sessions by source and time;
+prefix details**. Direct links to a stored prefix event expand the section
+and bring the matching event into view. If the event is missing, the dashboard
+reports it as unavailable. Use browser Back to return to the previous view.
+The run picker identifies sessions by source and time;
 counts appear in the selected run with their coverage stated. The run header
 labels prefix-only tool counts. The report
 can open a suggested action's supporting event directly in the recorded-event
@@ -1328,6 +1331,10 @@ process-bound Evaluator, Monitor, and control state on that mount.
 The standalone dashboard projects the active registry for its configured
 tenant (`--tenant-id` or `VERDICT_TENANT_ID`); without one, it keeps using each
 trace's stored `cluster_id`.
+
+After a provider Trace evaluation, **View evaluated traces** opens LLM Calls
+with the selected evaluator and the evaluated-only filter together. If loading
+fails, **Retry loading calls** requests the same selection.
 
 Before a judge run exists, Evaluate reports evaluator coverage instead of an empty zero chart. Home presents captured run counts, a source-aware next step, recorded issues, and daily token usage when totals are available; with only recorded issues it links the latest issue day directly to its evidence. Its workspace context separately reports monitor-eligible model calls; Model drift setup shows eligible calls against all stored traces. Eligible calls are completed traces excluding Verdict judge and paired-replay traffic. When turn totals are missing but model calls have totals, Home uses a separately labeled model-call chart without assigning those tokens to sessions. Selecting an issue opens its run evidence; selecting a day opens contributing sessions and turns when that attribution exists. A saved recurring schedule is distinguished from a recently seen worker heartbeat, and an old historical monitor preview is never presented as an active no-alert result. Model drift setup shows prospective collection, pending evaluator results, insufficient evidence, alert, no alert, and stale reference as separate states. A grouped reference must have at least one metric within one group that meets the reviewed sample floor before activation. The comparison controls are under **Advanced comparison settings**. Groups begin with recorded source/provider/model evidence; semantic fitting remains an optional reviewed action when suitable model-call prompts exist.
 Monitoring verifies recurring execution from a completed worker check on the
