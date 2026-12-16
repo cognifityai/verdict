@@ -10,6 +10,13 @@ cases, and monitor incoming activity.
 The product is for agents in real applications. Claude Code and Codex history
 imports are additional local starting points.
 
+**Try Verdict without importing your history.** Follow the
+[synthetic local demo](https://github.com/cognifityai/verdict/blob/main/docs/AGENT_PROFILER.md#synthetic-local-demo)
+to generate a fresh sample store with `examples/agent_profiler_demo.py` from
+an editable checkout. The generator is not included in the wheel. Start
+`verdict-dashboard` with that store and `--synthetic-demo`. The flag only
+labels the data as synthetic. It does not create or populate a store.
+
 ## Start locally
 
 The published release is currently a beta pre-release, so use `--pre` to
