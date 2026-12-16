@@ -9283,3 +9283,21 @@ test("cold and same-selection Calls failures hide stale rows and retry the full 
     delete globalThis.window;
   }
 });
+
+test("refreshing matching Calls hides deleted evidence while retaining the search filter", async () => {
+  const ui = await loadUiModule();
+  const hooks = createHooks();
+  const props = { source: "live", data: bundle("blue", [{ trace_id: "expired",
+    provider: "openai", request_model: "m", prompt_redacted: "harbor sample",
+    started_at: "2026-09-01T00:00:00Z" }]), selectedTraceId: "expired" };
+  const initial = render(ui.Traces, hooks, props);
+  assert.match(textOf(initial), /harbor sample/);
+  findAll(initial, (n) => n.type === "input")[0].props.onChange({ target: { value: "harbor" } });
+  const loading = render(ui.Traces, hooks, { ...props, reloading: true });
+  assert.doesNotMatch(textOf(loading), /harbor sample/);
+  assert.equal(findAll(loading, (n) => n.type?.name === "TraceDetail").length, 0);
+  assert.match(textOf(loading), /Loading calls/);
+  const refreshed = render(ui.Traces, hooks, { ...props, data: bundle("blue", []) });
+  assert.equal(findAll(refreshed, (n) => n.type === "input")[0].props.value, "harbor");
+  assert.doesNotMatch(textOf(refreshed), /harbor sample/);
+});

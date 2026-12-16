@@ -764,6 +764,9 @@ function Traces({ data = EMPTY, source = "loading", traceOffset = 0, reloading =
   const [q, setQ] = useState("");
   const [selectedTraceId, setSelectedTraceId] = useState(routedTraceId);
   useEffect(() => setSelectedTraceId(routedTraceId), [routedTraceId]);
+  if (reloading) return <Panel className="p-5"><p role="status" className="text-sm" style={{ color: C.sub }}>
+    Loading calls for the selected filter…
+  </p></Panel>;
   const sel = DATA.samples.find((sample) => sample.trace_id === selectedTraceId)
     || (DATA.selectedTrace?.trace_id === selectedTraceId ? DATA.selectedTrace : null);
   const providerOptions = DATA.providers.map((provider) => {
