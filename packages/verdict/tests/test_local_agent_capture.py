@@ -6884,3 +6884,60 @@ def test_plain_local_history_normalizes_nonidentity_unicode(tmp_path: Path, case
         assert "example.invalid" not in response.text
     finally:
         storage.close()
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "postgres"])
+@pytest.mark.parametrize("other_tenant", [False, True])
+def test_claude_trace_owner_collision_is_a_conflict_and_preserves_the_first_run(
+    tmp_path, backend, other_tenant,
+):
+    root = tmp_path / "sessions"
+
+    def session(name):
+        return [
+            {"type": "user", "uuid": "shared-turn", "sessionId": name,
+             "timestamp": "2026-07-10T15:30:00Z",
+             "message": {"role": "user", "content": "Name a woodwind."}},
+            {"type": "assistant", "uuid": f"answer-{name}", "sessionId": name,
+             "timestamp": "2026-07-10T15:30:02Z",
+             "message": {"role": "assistant", "model": "claude-test", "id": f"msg-{name}",
+                         "content": [{"type": "text", "text": "Oboe."}],
+                         "stop_reason": "end_turn", "usage": {"input_tokens": 4, "output_tokens": 2}}},
+        ]
+
+    _write_jsonl(root / "first.jsonl", session("first"))
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            url = stack.enter_context(isolated_test_dsn(dsn))
+            store = PostgresStorage(url)
+        elif backend == "sqlite":
+            store = SQLiteStorage(str(tmp_path / "history.db"))
+        else:
+            store = InMemoryStorage()
+        stack.callback(store.close)
+        assert capture_local_agents(store, tenant_id="one", claude_root=root).stored == 1
+        [first] = store.list_agent_run_bundles("one")
+        [trace] = store.list_traces()
+        assert first.events[0].trace_id == trace.trace_id
+        assert trace.started_at == datetime.fromisoformat("2026-07-10T15:30:02+00:00")
+        if not other_tenant:
+            _write_jsonl(root / "second.jsonl", session("second"))
+        tenant = "two" if other_tenant else "one"
+        for _ in range(2):
+            result = capture_local_agents(store, tenant_id=tenant, claude_root=root)
+            assert result.skipped == 1
+            assert result.skip_reasons == {"local_source_conflict": 1}
+            assert result.stored == (0 if other_tenant else 1)
+            assert store.list_traces() == [trace]
+            assert store.list_agent_run_bundles("one") == [first]
+            assert not store.list_agent_run_bundles("two")
+            if backend != "memory":
+                outcomes = {code: count for code, count, _ in store.local_scan_attempt_summary(tenant)}
+                assert outcomes["failed_local_source_conflict"] == 1
