@@ -4952,12 +4952,50 @@ test("adjacent turn review previews the selected turn with a behavior criterion"
   assert.match(config.rubric.dimensions[0].description, /correct or re-explain/);
   assert.match(config.rubric.dimensions[0].description, /PASS when/i);
   assert.match(config.rubric.dimensions[0].description, /FAIL when/i);
+  const check = config.rubric.dimensions[0].description;
+  assert.match(check, /preceding exchange/i);
+  assert.match(check, /changed requirement/i);
+  assert.match(check, /topic change/i);
+  assert.match(check, /next action/i);
+  assert.match(check, /UNCLEAR/);
+  assert.match(check, /cite both/i);
+  assert.doesNotMatch(check, /because the agent missed|prior answer addresses/i);
+  assert.equal(config.rubric.version, "2");
   await resolveJson(requests[2], { coverage: "complete", plannedCalls: 1, provider: "anthropic",
     model: "claude-haiku-4-5", destination: "https://api.anthropic.com", evidencePreview: {} });
   await pending;
   tree = render(ui.ScopedEvaluate, hooks, props);
   assert.match(textOf(tree), /Only these two recorded turns are reviewed/);
   assert.equal(requests.filter((item) => item.url === "/api/scoped/run").length, 0);
+});
+
+test("adjacent correction preset stays separate from historical and edited checks", async () => {
+  const ui = await loadUiModule();
+  const hooks = createEffectHooks();
+  const requests = deferredFetches();
+  const props = { root: "", scope: "turn_window", runId: "review", turnId: "later" };
+  const panel = () => render(ui.ScopedEvaluate, hooks, props);
+  findAll(panel(), (node) => node.type === "button")[0].props.onClick();
+  panel();
+  hooks.flushEffects();
+  await resolveJson(requests[0], { setupToken: "local-token" });
+  await resolveJson(requests[1], { providers: [] });
+  const field = () => findAll(panel(), (node) => node.type === "textarea")[0].props;
+  const audit = (checked) => findAll(panel(), (node) => node.props["aria-label"] === "Historical audit")[0]
+    .props.onChange({ target: { checked } });
+  const ordinary = field().value;
+  audit(true);
+  assert.notEqual(field().value, ordinary);
+  audit(false);
+  assert.equal(field().value, ordinary);
+  field().onChange({ target: { value: "Check the number of rows." } });
+  audit(true);
+  assert.equal(field().value, "Check the number of rows.");
+  audit(false);
+  assert.equal(field().value, "Check the number of rows.");
+  findAll(panel(), (node) => node.props["aria-label"] === "Review focus")[0]
+    .props.onChange({ target: { value: "correction" } });
+  assert.equal(field().value, ordinary);
 });
 
 test("session behavior focus changes the reviewed rubric and invalidates old approval", async () => {
