@@ -293,3 +293,55 @@ def test_dashboard_rejects_pre_completion_view_until_explicit_open(tmp_path):
     assert build_bundle(path, registry_tenant="tenant-a")["meta"]["totalJudged"] == 0
     SQLiteStorage(str(path)).close()
     assert build_bundle(path, registry_tenant="tenant-a")["meta"]["totalJudged"] == 1
+
+
+@pytest.mark.parametrize("marker", ["partial", "error", None])
+def test_same_call_updates_completion_without_replacing_routing_or_history(store, marker):
+    stream = "verdict.stream_completion"
+    tools = "verdict.response_tool_calls"
+    routing = {"verdict.workload": "application", "verdict.intent_key": "original", "color": "blue"}
+    original = replace(trace(), finish_reason="stop", tags={**routing, tools: "0", stream: "complete"})
+    store.insert_trace(original)
+    assert evaluate(store)["completed"] == 1
+    [saved] = store.list_judgments_for_trace("answer")
+    store.insert_trace(replace(original, tags={stream: marker, "color": "red",
+                                              "verdict.workload": "judge", "other": "ignored"}))
+    assert store.list_judgments_for_trace("answer") == []
+    assert store.list_judgments_for_trace("answer", include_stale=True) == [saved]
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["eligible"] == 0
+
+    # A disjoint tool correction or a metadata-only update cannot clear this veto.
+    store.insert_trace(replace(original, tags={tools: "1"}))
+    store.insert_trace(replace(original, tags={}, latency_ms=42))
+    assert store.list_judgments_for_trace("answer") == []
+    assert store.get_trace("answer").tags == {
+        **routing, tools: "1", stream: marker if marker is not None else "unknown",
+    }
+    store.insert_trace(replace(original, tags={stream: "complete"}))
+    assert store.get_trace("answer").tags == {**routing, tools: "1", stream: "complete"}
+    assert store.list_judgments_for_trace("answer") == [saved]
+
+
+def test_marker_added_during_evaluation_cannot_publish_a_current_score(store):
+    original = replace(trace(), finish_reason="stop")
+    store.insert_trace(original)
+    provider = Provider(lambda: store.insert_trace(
+        replace(original, tags={"verdict.stream_completion": "partial"})
+    ))
+    result = evaluate(store, provider=provider)
+    assert provider.calls == 1
+    assert result["stale"] == 1 and result["completed"] == 0
+    assert store.list_judgments_for_trace("answer") == []
+
+
+def test_same_call_tool_count_changes_the_stored_blank_fact(store):
+    from verdict.trace_facts import response_is_blank
+
+    key = "verdict.response_tool_calls"
+    original = replace(trace(), response_redacted="", finish_reason="completed")
+    store.insert_trace(replace(original, tags={key: "0"}))
+    for count, expected in (("1", False), ("0", True), (None, None)):
+        store.insert_trace(replace(original, tags={key: count}))
+        row = store.get_trace("answer")
+        assert response_is_blank(response=row.response_redacted, tags=row.tags,
+                                 finish_reason=row.finish_reason) is expected

@@ -27,14 +27,12 @@ Design choices (called out because they trade correctness for latency)
   strictly single-threaded, wrap it so all access is serialized; that is out of
   scope for the buffer itself.
 
-* **Queue-full fallback = synchronous write, never drop.** Telemetry must not
-  break the caller (so we don't raise or block forever when the queue is full),
-  but it must not *silently* vanish either. When ``put_nowait`` fails because the
-  queue is at ``max_queue``, we apply that single write synchronously on the
-  calling thread and bump ``dropped_to_sync``. "dropped" here means "dropped out
-  of the async fast-path", NOT "lost" — the datum is still written. This adds
-  back-pressure latency to the caller only under sustained overload, which is the
-  correct place to feel it.
+* **Queue-full fallback.** When the queue is full, the caller waits for
+  earlier accepted writes to drain before attempting this write synchronously.
+  This prevents an older queued update from overwriting a newer final result.
+  Under overload, latency includes that backlog and depends on the inner
+  store. The counter ``dropped_to_sync`` counts synchronous fallbacks.
+  Check ``write_errors`` separately for persistence failures.
 
 * **Reads flush, except link checks.** ``get_trace`` / ``list_*`` /
   ``load_cluster_registry`` and the
@@ -265,9 +263,8 @@ class BufferedStorage:
     ) -> None:
         """Queue a write, or apply it synchronously if the queue is full.
 
-        Non-blocking on the happy path. On overload, falls back to a synchronous
-        write (counted in dropped_to_sync) rather than blocking the caller
-        forever or dropping the datum.
+        Normal writes return after enqueue. On overload, the caller waits
+        for prior work and attempts this write inline.
         """
         with self._lifecycle_lock:
             if self._closed:
@@ -282,9 +279,11 @@ class BufferedStorage:
                     self.enqueued += 1
                     self._pending_writes += 1
             except queue.Full:
-                # Back-pressure: apply this one write inline. Not lost, just slow.
+                # The write lock alone lets a final update overtake an older
+                # queued write to the same trace. Drain to the FIFO barrier first.
                 with self._metrics_lock:
                     self.dropped_to_sync += 1
+                self._flush_locked()
                 self._execute(op)
 
     def telemetry_snapshot(self) -> dict[str, int | bool]:
