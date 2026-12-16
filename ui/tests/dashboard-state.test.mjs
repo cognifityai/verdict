@@ -3732,21 +3732,26 @@ test("Evaluator result navigation selects the evaluator that just ran", async ()
     location: {
       hash: "#tab=evaluators&evaluator=old-evaluator", pathname: "/dashboard",
     },
-    history: { pushState: (_state, _title, url) => { pushed = url; } },
+    history: { replaceState() {}, pushState: (_state, _title, url) => { pushed = url; } },
     addEventListener() {}, removeEventListener() {},
   };
   try {
-    const tree = render(ui.Dashboard, createHooks(), {
+    const hooks = createEffectHooks();
+    const props = {
       data: bundle("old-evaluator"),
       source: "live",
-      onEvaluatorChange: (evaluatorId) => { selected = evaluatorId; },
-    });
+      onTraceFilterChange: (_status, _trace, _date, evaluatorId) => { selected = evaluatorId; },
+    };
+    const tree = render(ui.Dashboard, hooks, props);
+    hooks.flushEffects();
     const lab = findAll(
       tree,
       (node) => typeof node.type === "function" && node.type.name === "EvaluatorLab",
     )[0];
 
     lab.props.onOpenEvaluated("new-evaluator");
+    render(ui.Dashboard, hooks, props);
+    hooks.flushEffects();
 
     assert.equal(selected, "new-evaluator");
     assert.equal(pushed, "#tab=explore&section=calls&judge=judged&evaluator=new-evaluator");
@@ -8751,6 +8756,11 @@ test("a revision-qualified recent event hash loads and opens that exact event", 
   const selected = findAll(tree, (node) => node.type === "details" && node.props.open);
   assert.equal(selected.length, 1);
   assert.match(textOf(selected[0]), /Source event #\s*10/);
+  const scrolls = [];
+  assert.ok(selected[0].props.ref);
+  selected[0].props.ref.current = { scrollIntoView: (options) => scrolls.push(options) };
+  sampleHooks.flushEffects();
+  assert.deepEqual(scrolls, [{ block: "start" }]);
 });
 
 test("switching exact recent events while the first fetch is pending opens the latest event", async () => {
@@ -9172,4 +9182,122 @@ test("reloaded capture progress and failure stay visible with an observed store"
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+});
+
+test("a routed event opens its historical prefix and has one primary target", async () => {
+  const ui = await loadUiModule();
+  const hooks = createEffectHooks();
+  const requests = deferredFetches();
+  const props = { url: "/api/runs", selectedRunId: "r", routedEventId: "reading", routedTurnId: "t" };
+  render(ui.Runs, hooks, props);
+  hooks.flushEffects();
+  const list = runListPage(0, ["r"], 1);
+  list.runs[0].sourcePartial = true;
+  await resolveJson(requests[0], list);
+  render(ui.Runs, hooks, props);
+  hooks.flushEffects();
+  assert.match(requests[1].url, /event_id=reading/);
+  await resolveJson(requests[1], { runId: "r", events: [
+    { eventId: "reading", turnId: "t", type: "tool_result", timelineIndex: 3 },
+  ], turns: [{ turnId: "t", sequence: 1, events: [] }], page: { shown: 1, available: 4, offset: 3 } });
+  const detail = findAll(render(ui.Runs, hooks, props), (n) => n.type?.name === "RunDetail")[0];
+  const tree = render(detail.type, createHooks(), detail.props);
+  const prefix = findAll(tree, (n) => n.props["aria-label"] === "Historical prefix details")[0];
+  assert.equal(prefix.props.open, true);
+  const scrolled = [];
+  globalThis.document = { getElementById: (id) => id.startsWith("lead-") ? null
+    : { scrollIntoView: () => scrolled.push(id) } };
+  try {
+    hooks.flushEffects();
+    assert.deepEqual(scrolled, ["event-reading"]);
+  } finally {
+    delete globalThis.document;
+  }
+  const rows = findAll(tree, (n) => n.type?.name === "EventRow")
+    .map((row) => render(row.type, createHooks(), row.props));
+  assert.equal(rows.filter((row) => row.props.id === "event-reading" && row.props.open).length, 1);
+  const missing = render(detail.type, createHooks(), { ...detail.props, focusEventId: "deleted" });
+  assert.match(textOf(missing), /unavailable in this run/);
+  assert.equal(findAll(missing, (n) => n.type?.name === "EventRow" && n.props.focused).length, 0);
+});
+
+test("Lab opens judged calls with one combined request and retries the same selection", async () => {
+  const ui = await loadUiModule();
+  const requests = deferredFetches();
+  const root = createHooks();
+  const hooks = createEffectHooks();
+  const dashboard = () => dashboardElement(render(ui.DashboardRoot, root));
+  const current = () => {
+    const tree = render(ui.Dashboard, hooks, dashboard().props);
+    hooks.flushEffects();
+    return tree;
+  };
+  globalThis.window = { location: { hash: "#tab=evaluate&section=lab", pathname: "/", search: "" },
+    history: { pushState(_, __, url) { window.location.hash = url; }, replaceState() {} },
+    addEventListener() {}, removeEventListener() {} };
+  try {
+    dashboard().props.onEvaluatorChange("prior");
+    await resolveJson(requests[0], bundle("prior"));
+    const lab = findAll(current(), (n) => n.type?.name === "EvaluatorLab")[0];
+    lab.props.onOpenEvaluated("next");
+    const loading = current();
+    assert.equal(requests.length, 2);
+    assert.match(requests[1].url, /evaluator=next&trace_judge_status=judged/);
+    assert.equal(findAll(loading, (n) => n.type?.name === "Traces").length, 0);
+    requests[1].reject(new Error("offline"));
+    await new Promise((resolve) => setImmediate(resolve));
+    findAll(current(), (n) => n.type === "button" && textOf(n) === "Retry loading calls")[0].props.onClick();
+    assert.equal(requests[2].url, requests[1].url);
+    await resolveJson(requests[2], bundle("next"));
+    assert.equal(findAll(current(), (n) => n.type?.name === "Traces")[0].props.judgeStatus, "judged");
+    assert.equal(requests.length, 3);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("cold and same-selection Calls failures hide stale rows and retry the full route once", async () => {
+  const ui = await loadUiModule();
+  globalThis.window = { location: { hash: "#tab=explore&section=calls&judge=judged&evaluator=blue",
+    pathname: "/", search: "" }, history: { replaceState() {} },
+    addEventListener() {}, removeEventListener() {} };
+  try {
+    for (const source of ["loading", "live"]) {
+      const attempts = [];
+      const hooks = createEffectHooks();
+      const props = { source, data: bundle("blue"), loadError: "HTTP 503", reloading: false,
+        loadedTraceFilter: { traceJudgeStatus: "judged" },
+        onTraceFilterChange: (...args) => attempts.push(args) };
+      const tree = render(ui.Dashboard, hooks, props);
+      hooks.flushEffects();
+      assert.doesNotMatch(textOf(tree), /Loading model calls/);
+      assert.equal(findAll(tree, (n) => n.type?.name === "Traces").length, 0);
+      const before = attempts.length;
+      findAll(tree, (n) => n.type === "button" && textOf(n) === "Retry loading calls")[0].props.onClick();
+      const loaded = render(ui.Dashboard, hooks, { ...props, source: "live", loadError: null });
+      hooks.flushEffects();
+      assert.equal(findAll(loaded, (n) => n.type?.name === "Traces").length, 1);
+      assert.deepEqual(attempts.slice(before), [["judged", null, null, "blue"]]);
+    }
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("refreshing matching Calls hides deleted evidence while retaining the search filter", async () => {
+  const ui = await loadUiModule();
+  const hooks = createHooks();
+  const props = { source: "live", data: bundle("blue", [{ trace_id: "expired",
+    provider: "openai", request_model: "m", prompt_redacted: "harbor sample",
+    started_at: "2026-09-01T00:00:00Z" }]), selectedTraceId: "expired" };
+  const initial = render(ui.Traces, hooks, props);
+  assert.match(textOf(initial), /harbor sample/);
+  findAll(initial, (n) => n.type === "input")[0].props.onChange({ target: { value: "harbor" } });
+  const loading = render(ui.Traces, hooks, { ...props, reloading: true });
+  assert.doesNotMatch(textOf(loading), /harbor sample/);
+  assert.equal(findAll(loading, (n) => n.type?.name === "TraceDetail").length, 0);
+  assert.match(textOf(loading), /Loading calls/);
+  const refreshed = render(ui.Traces, hooks, { ...props, data: bundle("blue", []) });
+  assert.equal(findAll(refreshed, (n) => n.type === "input")[0].props.value, "harbor");
+  assert.doesNotMatch(textOf(refreshed), /harbor sample/);
 });

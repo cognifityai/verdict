@@ -66,7 +66,6 @@ export function Runs({
   const [focusEventId, setFocusEventId] = useState(null);
   const [focusTurnId, setFocusTurnId] = useState(routedTurnId);
   const previousRoutedRunId = useRef(routedRunId);
-  const lastScrolledTurn = useRef(null);
   const [runOffset, setRunOffset] = useState(0);
   const [notice, setNotice] = useState({ id: null, loading: false, data: null, error: null });
   const [followups, setFollowups] = useState({ open: false, loading: false, data: null, error: null });
@@ -215,18 +214,18 @@ export function Runs({
   }, [eventOffset, effectiveFocusEventId, focusTurnId, selectedRun?.runId, turnOffset, turnEvaluatorFilter, url]);
 
   useEffect(() => {
-    if (!routedFollowupReview && focusTurnId && detail.runId === selectedRunId
-        && detail.data?.turns?.some((turn) => turn.turnId === focusTurnId)
-        && typeof document !== "undefined") {
-      const target = "verdict-focused-turn";
-      const key = `${selectedRunId}:${focusTurnId}:${target}`;
-      if (lastScrolledTurn.current !== key) {
-        document.getElementById(target)?.scrollIntoView({ block: "start" });
-        lastScrolledTurn.current = key;
-      }
+    if (detail.loading || detail.runId !== selectedRunId || recentEventId
+        || typeof document === "undefined") return;
+    if (effectiveFocusEventId) {
+      if (!detail.data?.events?.some((event) => event.eventId === effectiveFocusEventId)) return;
+      const target = document.getElementById("lead-event-" + effectiveFocusEventId)
+        || document.getElementById("event-" + effectiveFocusEventId);
+      target?.scrollIntoView({ block: "start" });
+    } else if (!routedFollowupReview && focusTurnId
+        && detail.data?.turns?.some((turn) => turn.turnId === focusTurnId)) {
+      document.getElementById("verdict-focused-turn")?.scrollIntoView({ block: "start" });
     }
-    else lastScrolledTurn.current = null;
-  }, [detail, focusTurnId, routedFollowupReview, selectedRunId]);
+  }, [detail, effectiveFocusEventId, focusTurnId, recentEventId, routedFollowupReview, selectedRunId]);
 
   if (visibleState.error) return <Notice icon={AlertTriangle} text={`Runs unavailable: ${visibleState.error}`} />;
   if (!visibleState.data) return <Notice icon={RefreshCw} text="Loading agent runs…" />;
@@ -489,6 +488,7 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
   const requestId = useRef(0);
   const analysisRequestId = useRef(0);
   const fullPageRef = useRef(null);
+  const recentEventRef = useRef(null);
   useEffect(() => {
     requestId.current += 1;
     analysisRequestId.current += 1;
@@ -529,7 +529,9 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
     }
   }, [autoAnalyze, readySample?.sourceRevision, fullAnalysis.status, runId]);
   useEffect(() => {
-    if (fullPage.status === "ready") fullPageRef.current?.scrollIntoView?.({ block: "start" });
+    if (fullPage.status !== "ready") return;
+    const page = fullPageRef.current;
+    (page?.querySelector?.("details[open]") || page)?.scrollIntoView({ block: "start" });
   }, [fullPage.status, fullPage.data]);
   const currentWindow = readySample?.schema === "local-recent-window-v2";
   const sampledEvents = Array.isArray(readySample?.events) ? readySample.events : [];
@@ -544,6 +546,14 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
   const visibleEvents = failuresOnly ? reportedFailures : sampledEvents;
   const historicalEvent = readySample?.historicalFocusedEvent === true
     ? readySample.focusedEvent : null;
+  const focused = readySample?.focusedEvent;
+  useEffect(() => {
+    if (focused && focused.eventId === recentReference?.eventId
+        && focused.turnId === recentReference.turnId
+        && (focused.firstSeenRevision || readySample.sourceRevision) === recentReference.revision) {
+      recentEventRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [readySample, recentReference?.eventId, recentReference?.turnId, recentReference?.revision]);
   const findingRevision = (finding) => sampledEvents.find((event) =>
     event.eventId === finding.eventId)?.firstSeenRevision || readySample.sourceRevision;
   async function loadFullPage(after = null, requestedEventId = null) {
@@ -674,7 +684,7 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
       </div>}
       {historicalEvent && <div className="border p-2" style={{ borderColor: color.amber }}>
         <p>Retained event from an earlier source revision. It is outside the current recent window.</p>
-        <details open className="mt-2"><summary>Source event #{historicalEvent.sourceOrdinal + 1} · {historicalEvent.type.replaceAll("_", " ")} · {historicalEvent.status}</summary>
+        <details ref={recentEventRef} open className="mt-2"><summary>Source event #{historicalEvent.sourceOrdinal + 1} · {historicalEvent.type.replaceAll("_", " ")} · {historicalEvent.status}</summary>
           <pre className="text-xs mt-2 whitespace-pre-wrap break-all">{JSON.stringify(historicalEvent.attributes, null, 2)}</pre>
         </details>
       </div>}
@@ -696,7 +706,8 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
           aria-pressed={failuresOnly} onClick={() => setFailuresOnly((current) => !current)}>
           {failuresOnly ? "Show all sampled events" : "Show reported failures"}
         </button>}
-      {visibleEvents.map((event) => <details key={`${event.sourceOrdinal}:${event.eventId}`} open={readySample.focusedEvent?.eventId === event.eventId} className="border p-2" style={{ borderColor: color.border }}>
+      {visibleEvents.map((event) => <details key={`${event.sourceOrdinal}:${event.eventId}`} ref={focused?.eventId === event.eventId ? recentEventRef : null}
+        open={focused?.eventId === event.eventId} className="border p-2" style={{ borderColor: color.border }}>
         <summary className="cursor-pointer">Source event #{event.sourceOrdinal + 1} · {event.type.replaceAll("_", " ")} · {event.status} · {runTime(event.occurredAt)}</summary>
         <p className="text-xs mt-2" style={{ color: color.sub }}>{event.provenance} · {event.privacy}</p>
         {currentWindow && onOpenRecentEvent && <button type="button" className="underline text-xs mt-2" onClick={() => onOpenRecentEvent({ runId, revision: event.firstSeenRevision || readySample.sourceRevision, turnId: event.turnId, eventId: event.eventId })}>Open exact event link</button>}
@@ -760,7 +771,10 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
       {["codex", "claude-code"].includes(run.sourceKind)
         && (run.eventCount >= 1500 || run.sourcePartial || run.evidenceCoverage?.sourcePartial)
         && <RecentLocalEvents url={url} runId={run.runId} recentReference={recentReference} onOpenRecentEvent={onOpenRecentEvent} autoAnalyze={Boolean(findingCode && !focusedFinding && run.sourcePartial)} />}
-      <PrefixShell {...(localPartial ? { "aria-label": "Historical prefix details", className: "mt-5 border p-3", style: { borderColor: color.border } } : {})}>
+      {focusEventId && !selectedEvent && <p role="status" className="mt-4 text-sm" style={{ color: detail.loading ? color.sub : color.amber }}>
+        {detail.loading ? "Loading linked evidence…" : "The selected evidence event is unavailable in this run."}
+      </p>}
+      <PrefixShell key={focusEventId || "prefix"} {...(localPartial ? { open: selectedEvent ? true : undefined, "aria-label": "Historical prefix details", className: "mt-5 border p-3", style: { borderColor: color.border } } : {})}>
       {localPartial && <summary className="cursor-pointer font-semibold">Historical prefix details · {run.eventCount} events</summary>}
       <section className="mt-5" aria-label="Run investigation">
         <h2 className="font-semibold">{focusedFinding ? `What happened: ${findingLabel(focusedFinding.code)}` : "What happened"}</h2>
@@ -798,14 +812,13 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
             <div className="mt-3 space-y-3">{otherRecommendations.map((item) => <div key={item.code} className="text-sm"><strong>{item.action}</strong><div className="text-xs mt-1" style={{ color: color.sub }}>{item.observation}</div></div>)}</div>
           </details>}
         </div>
-        {focusEventId && <div className="mt-5" aria-label="Recorded evidence"><h3 className="font-semibold mb-2">Recorded evidence</h3>
+        {selectedEvent && <div className="mt-5" aria-label="Recorded evidence"><h3 className="font-semibold mb-2">Recorded evidence</h3>
           {linkedEvidenceIds.length > 1 && selectedEvidenceIndex >= 0 && <div className="flex items-center gap-3 text-xs mb-3">
             <button type="button" className="underline disabled:opacity-40" disabled={selectedEvidenceIndex === 0} onClick={() => onFocusEvent(linkedEvidenceIds[selectedEvidenceIndex - 1])}>Previous event</button>
             <span>Event {selectedEvidenceIndex + 1} of {linkedEvidenceIds.length}</span>
             <button type="button" className="underline disabled:opacity-40" disabled={selectedEvidenceIndex === linkedEvidenceIds.length - 1} onClick={() => onFocusEvent(linkedEvidenceIds[selectedEvidenceIndex + 1])}>Next event</button>
           </div>}
-          {selectedEvent ? <EventRow event={selectedEvent} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} focused onOpenTrace={onOpenTrace} />
-            : <p role="status" className="text-sm" style={{ color: detail.loading ? color.sub : color.amber }}>{detail.loading ? "Loading linked evidence…" : "The selected evidence event is unavailable in this run."}</p>}
+          <EventRow event={selectedEvent} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} focused onOpenTrace={onOpenTrace} />
         </div>}
         {otherFindings.length > 0 && <details className="mt-5 border p-3" style={{ borderColor: color.border }}><summary className="cursor-pointer text-sm">Other recorded findings ({otherFindings.length})</summary>
           <div className="mt-3 space-y-2">{otherFindings.map((finding, index) => <button key={`${finding.code}-${index}`} type="button" disabled={!finding.evidenceEventIds?.length} onClick={() => onFocusEvent(finding.evidenceEventIds[0])} className="w-full border p-3 text-left text-sm" style={{ borderColor: color.border }}>{findingLabel(finding.code)} · {findingMessage(finding.message, finding.code)}</button>)}</div>
@@ -875,7 +888,7 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
       {detail.data && focusEventId && !detail.data.events.some((event) => event.eventId === focusEventId)
         && <div role="status" className="text-sm mt-2" style={{ color: color.amber }}>The requested agent event is unavailable in this run.</div>}
       {detail.data && <div className="mt-2 space-y-2">
-        {detail.data.events.map((event) => <EventRow key={event.eventId} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} event={event} focused={event.eventId === (detail.data.focusEventId || focusEventId)} onOpenTrace={onOpenTrace} />)}
+        {detail.data.events.map((event) => <EventRow key={event.eventId} idPrefix="timeline-" root={url.replace(/\/api\/runs$/, "")} runId={run.runId} event={event} focused={event.eventId === (detail.data.focusEventId || focusEventId)} onOpenTrace={onOpenTrace} />)}
         {!detail.data.events.length && <div className="text-sm" style={{ color: color.sub }}>No normalized events were captured for this run.</div>}
         <div className="flex items-center justify-between gap-2 text-xs" style={{ color: color.sub }}><span>Showing {detail.data.page.shown ? detail.data.page.offset + 1 : 0}-{detail.data.page.offset + detail.data.page.shown} of {detail.data.page.available} events.</span><span className="flex gap-2"><button disabled={detail.data.page.offset === 0} onClick={() => onEventPage(Math.max(0, detail.data.page.offset - detail.data.page.limit))} className="border px-3 py-1">Previous</button><button disabled={!detail.data.page.truncated} onClick={() => onEventPage(detail.data.page.offset + detail.data.page.limit)} className="border px-3 py-1">Next</button></span></div>
       </div>}
@@ -1043,6 +1056,7 @@ function EventRow({ event, root, runId, focused = false, onOpenTrace = null, idP
         <div style={{ color: color.sub }}>Evidence IDs</div>
         <div className="font-mono break-all select-all">Run ID {runId}</div>
         <div className="font-mono break-all select-all">Event ID {event.eventId}</div>
+        {event.turnId && <div className="font-mono break-all select-all">Turn ID {event.turnId}</div>}
         <div style={{ color: color.faint }}>Source: {event.provenance} · privacy: {event.privacy}</div>
         {event.producerId && <div style={{ color: color.faint }}>Producer: {event.producerId}{event.producerSequence == null ? "" : ` · sequence ${event.producerSequence}`}</div>}
         {event.omissionReason && <div style={{ color: color.amber }}>Omitted: {event.omissionReason}</div>}
