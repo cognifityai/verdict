@@ -18,12 +18,36 @@ import zstandard
 from verdict.evidence import (
     EVENT_CONTENT_FIELDS,
     AgentRunBundle,
+    AgentTurn,
     PrivacyClassification,
 )
 from verdict.normalized_evidence import merge_agent_event, merge_agent_run, merge_agent_turn
+from verdict.redaction import redact_structure
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _MAX_ZSTD_WINDOW_BYTES = 64 * 1024 * 1024
+
+
+def safe_input_peak(value: object, turn: AgentTurn) -> int | None:
+    """Keep only exact, displayable counts consistent with the recorded input."""
+    if type(value) is not int or not 0 <= value <= 2**53 - 1:
+        return None
+    counts = (turn.input_tokens, turn.cached_input_tokens, turn.cache_write_input_tokens)
+    if any(count is None for count in counts):
+        return None
+    total_input = sum(count for count in counts if count is not None)
+    if value > total_input or (turn.total_tokens is not None and total_input > turn.total_tokens):
+        return None
+    return value if type(redact_structure(value)) is int else None
+
+
+def snapshot_input_peak(
+    peaks: dict[str, int] | None, incoming: AgentTurn, merged: AgentTurn,
+) -> int | None:
+    """Never pair an imported maximum with older totals retained by the generic merge."""
+    if not peaks or incoming.total_tokens != merged.total_tokens:
+        return None
+    return safe_input_peak(peaks.get(incoming.turn_id), merged)
 
 
 def _archive_extends_plain_revision(path: Path, prior: LocalSourceRevision) -> bool:

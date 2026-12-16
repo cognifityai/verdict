@@ -417,6 +417,7 @@ class BufferedStorage:
         historical_facts=(),
         full_projection=None,
         recent_traces=(),
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: tuple[str, ...] = (),
     ) -> None:
         replace_local = getattr(self._inner, "_replace_local_agent_capture", None)
@@ -428,7 +429,7 @@ class BufferedStorage:
                 recent_facts=recent_facts, historical_facts=historical_facts,
                 full_projection=full_projection,
                 recent_traces=recent_traces,
-                automatic_turn_ids=automatic_turn_ids,
+                input_peaks=input_peaks, automatic_turn_ids=automatic_turn_ids,
             )
             return
         if source_revision is not None:

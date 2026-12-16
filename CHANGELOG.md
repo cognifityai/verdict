@@ -10,7 +10,8 @@ the product is refined.
 
 - Expanded Claude Code turns show the largest recorded input context of one
   model call alongside the request. The count includes uncached input, cache
-  reads, and cache creation. Rescan earlier imports to populate this field.
+  reads, and cache creation. Incomplete or ambiguous calls withhold the turn’s
+  peak. Rescan earlier imports to populate this field.
 
 ### Changed
 

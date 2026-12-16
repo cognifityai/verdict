@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
-from typing import Any, cast
+from typing import Any
 
 from verdict.evidence import (
     AgentCaptureBatch,
@@ -610,8 +610,6 @@ def merge_agent_turn(
         total_tokens=_advance_count(
             current.total_tokens, incoming.total_tokens, subject="turn total tokens"
         ),
-        # Recomputed from the accepted local snapshot, including unavailable usage.
-        peak_input_context_tokens=incoming.peak_input_context_tokens,
         token_usage_basis=_fill_optional(
             current.token_usage_basis,
             incoming.token_usage_basis,
@@ -786,11 +784,8 @@ def normalized_bundle_digest(bundle: AgentRunBundle) -> str:
         raise TypeError(f"unsupported evidence value {type(value).__name__}")
 
     def encode(record: object) -> bytes:
-        payload = asdict(record)
-        if isinstance(record, AgentTurn) and record.peak_input_context_tokens is None:
-            payload.pop("peak_input_context_tokens")
         return json.dumps(
-            payload,
+            asdict(record),
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -925,7 +920,6 @@ def agent_turn_from_row(row: Mapping[str, object]) -> AgentTurn:
         ),
         request_truncated=bool(row.get("request_truncated", False)),
         response_truncated=bool(row.get("response_truncated", False)),
-        peak_input_context_tokens=cast(int | None, row.get("peak_input_context_tokens")),
     )
 
 

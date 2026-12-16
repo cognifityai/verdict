@@ -286,19 +286,24 @@ New deterministic analysis does not infer repeated identical tool calls from sto
 ## Analyze and evaluate one scope
 
 Open **Turns and full event timeline** in a Claude Code run and expand a turn.
-**Largest recorded model-call input** shows the largest known input context of
-one call in that turn. Each eligible context is the sum of uncached input,
-cache reads, and cache creation for one response. The source can record one
-response across several rows, so Verdict combines their usage by response ID.
-The peak uses recorded model responses with unambiguous usage and turn
-ownership. An affected response can be omitted while other calls
-in the turn still contribute. Peaks are unavailable when the file contains
-conflicting session or sidechain ownership or ambiguous request boundaries.
-The metric includes all input the source reports for that response, which can
-include instructions, the new message, and tool results alongside history.
-Use source-reported turn totals for usage across all recorded calls.
-When complete call input counts are unavailable, the peak is omitted.
-Rescan earlier imports to populate the peak from the original history.
+**Largest recorded model-call input** shows how many tokens went into the
+largest single recorded call for that request. Verdict combines fragments
+with the same response ID, adds uncached input, cache reads and cache writes
+for each call, then takes the largest sum. For example, two calls with 800
+and 1,200 input tokens show a peak of 1,200. The turn used 2,000 input
+tokens across those calls. Output tokens count toward the turn total only.
+
+The input can include instructions, history and tool results. The figure
+cannot tell you how much of the context window remained. A recorded zero
+appears as zero. Verdict hides the peak if any recorded call lacks an input
+component, a response is ambiguous or failed, or the counts conflict with
+the stored turn. An unfinished final record withholds the last turn’s peak.
+Unclear session ownership or request boundaries can affect the whole file.
+
+Rescan the original local history after upgrading. The measurement is available
+on the same bounded set of turns as run detail. It stays local to the imported
+run and is absent from exported agent bundles. Verdict does not infer a
+per-call peak from cumulative Codex usage.
 
 For a Turn after the first, **Review this turn and prior answer** previews
 its request and answer beside the immediately preceding Turn, their recorded

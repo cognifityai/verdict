@@ -72,6 +72,7 @@ from verdict.evidence import (
 )
 from verdict.local_source_revision import (
     local_scope_partial,
+    safe_input_peak,
     validate_latest_source_sample,
     verified_recent_findings,
 )
@@ -1690,11 +1691,6 @@ def build_agent_run_detail(
                     "reasoningOutputTokens": turn.reasoning_output_tokens,
                     "totalTokens": turn.total_tokens,
                     "basis": turn.token_usage_basis,
-                    **(
-                        {"peakInputContextTokens": turn.peak_input_context_tokens}
-                        if run["source_kind"] == "claude-code"
-                        and turn.peak_input_context_tokens is not None else {}
-                    ),
                 },
             } for turn in shown_turns],
             "turnPage": {
@@ -1730,6 +1726,10 @@ def build_agent_run_detail(
                 "truncated": resolved_event_offset + len(shown) < available,
             },
         }
+        for row, turn, item in zip(page["turns"], shown_turns, detail["turns"], strict=True):
+            peak = safe_input_peak(row.get("local_peak_input_tokens"), turn)
+            if peak is not None:
+                item["tokenUsage"]["peakInputContextTokens"] = peak
         for event in detail["events"]:
             event["issueCode"] = recorded_event_issue(
                 event["type"], event["status"], event["attributes"],
@@ -1778,10 +1778,6 @@ def build_agent_run_detail(
         for original, safe in zip(result[field], redacted[field], strict=True):
             for key in keys:
                 safe[key] = original[key]
-            if field == "turns":
-                usage = safe.get("tokenUsage")
-                if isinstance(usage, dict) and type(usage.get("peakInputContextTokens")) is not int:
-                    usage.pop("peakInputContextTokens", None)
     return redacted
 
 

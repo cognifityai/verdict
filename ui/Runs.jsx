@@ -854,7 +854,7 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
             <div className="mt-3 text-xs" style={{ color: color.sub }}>
               <div>Request ({turn.requestState}{turn.requestTruncated ? ", bounded preview" : ""}): {turn.request ?? "not available"}</div>
               {turn.tokenUsage?.peakInputContextTokens != null && <div className="mt-1">
-                Largest recorded model-call input · <strong>{turn.tokenUsage.peakInputContextTokens.toLocaleString()} tokens</strong>
+                Largest recorded model-call input · <strong>{turn.tokenUsage.peakInputContextTokens.toLocaleString()} tokens</strong> (includes cache reads and writes)
               </div>}
               <div className="mt-2">Response ({turn.responseState}{turn.responseTruncated ? ", bounded preview" : ""}): {turn.response ?? "not available"}</div>
               <div className="mt-2" style={{ whiteSpace: "pre-wrap" }}>Recorded progress ({turn.progress == null ? "not captured for this turn" : !turn.progress ? "empty recorded field" : run.sourceKind === "codex" ? "latest 12 messages, earlier omissions marked, bounded to 4 KB" : run.sourceKind === "verdict_sdk" ? "supplied by application, bounded to 4 KB" : "source supplied, bounded to 4 KB"}): {turn.progress || "—"}</div>

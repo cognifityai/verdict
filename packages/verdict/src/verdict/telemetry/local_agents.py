@@ -26,7 +26,6 @@ import zstandard
 from verdict.capture import AgentCaptureService
 from verdict.evidence import (
     AGENT_RUN_READ_MAX_TURNS,
-    MAX_PEAK_INPUT_CONTEXT_TOKENS,
     AgentEvent,
     AgentEventType,
     AgentRun,
@@ -204,7 +203,6 @@ class _RawTurn:
     codex_latest_boundary: dict[str, int] | None = None
     claude_usage_by_response_id: dict[str, dict[str, int]] = field(default_factory=dict)
     claude_invalid_response_ids: set[str] = field(default_factory=set)
-    peak_input_context_tokens: int | None = None
     events: list[_RawEvent] = field(default_factory=list)
     event_budget: _EventBudget = field(default_factory=_EventBudget)
 
@@ -220,6 +218,7 @@ class _ParsedHistory:
     source_prefix_sha256: str = ""
     source_record_count: int = 0
     source_revision: LocalSourceRevision | None = None
+    input_peaks: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -533,12 +532,10 @@ def _codex_model_usage(
 def _record_claude_usage(
     turn: _RawTurn,
     response_id: str,
-    row: dict[str, object],
-    message: dict[str, object],
+    value: object,
 ) -> dict[str, int] | None:
     if response_id in turn.claude_invalid_response_ids:
         return None
-    value = message.get("usage")
     usage, invalid = _token_usage(
         value,
         aliases={
@@ -548,7 +545,7 @@ def _record_claude_usage(
             "output_tokens": "output_tokens",
         },
     )
-    if invalid or any(isinstance(item, _AmbiguousHistoryObject) for item in (row, message, value)):
+    if invalid:
         turn.usage_invalid = True
         turn.claude_invalid_response_ids.add(response_id)
         return None
@@ -589,33 +586,22 @@ def _finalize_claude_usage(turn: _RawTurn) -> None:
     turn.token_usage_basis = "claude_provider_response_sum"
 
 
-def _claude_peak_input_context(turn: _RawTurn, response_owners: Counter[str]) -> int | None:
-    input_fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
-    peak = None
-    for event in turn.events:
-        response_id = event.provider_response_id
-        if (
-            event.event_type is not AgentEventType.MODEL_CALL
-            or event.status is not ExecutionStatus.COMPLETED
-            or response_owners[response_id] != 1
-            or response_id in turn.claude_invalid_response_ids
-        ):
-            continue
-        usage = turn.claude_usage_by_response_id[response_id]
-        if input_fields <= usage.keys():
-            context = sum(usage[name] for name in input_fields)
-            if context <= MAX_PEAK_INPUT_CONTEXT_TOKENS and (peak is None or context > peak):
-                peak = context
-    return peak if type(redact_structure(peak)) is int else None
+class _RepeatedKeys(dict[str, object]):
+    """Keep normal JSON decoding while recording ambiguous member names."""
 
-
-class _AmbiguousHistoryObject(dict[str, object]):
-    """A decoded object that repeated at least one member name."""
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        super().__init__(pairs)
+        counts = Counter(name for name, _ in pairs)
+        self.repeated = {name for name, count in counts.items() if count > 1}
 
 
 def _history_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = dict(pairs)
-    return value if len(value) == len(pairs) else _AmbiguousHistoryObject(value)
+    return value if len(value) == len(pairs) else _RepeatedKeys(pairs)
+
+
+def _repeated(value: object, *keys: str) -> bool:
+    return isinstance(value, _RepeatedKeys) and not value.repeated.isdisjoint(keys)
 
 
 def _records(
@@ -1224,34 +1210,108 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
     )
 
 
-def _claude_has_one_turn_owner(
-    records: list[dict[str, object]], *, root_session_id: str, sidechain_id: str | None,
+def _ambiguous_claude_request(row: dict[str, object], message: dict[str, object]) -> bool:
+    content = message.get("content")
+    return (
+        _repeated(row, "sourceToolAssistantUUID", "toolUseResult", "origin", "turnOrigin",
+                  "promptSource", "timestamp", "parentUuid")
+        or _repeated(message, "content", "role")
+        or _repeated(row.get("origin"), "kind")
+        or _repeated(row.get("turnOrigin"), "kind")
+        or (isinstance(content, list) and any(_repeated(b, "type") for b in content))
+        or message.get("role", "user") != "user"
+    )
+
+
+def _usable_claude_fragment(
+    row: dict[str, object], message: dict[str, object], turn: _RawTurn,
 ) -> bool:
-    expect_sidechain = sidechain_id is not None
-    for row in records:
-        if isinstance(row, _AmbiguousHistoryObject):
-            return False
-        row_type = row.get("type")
-        message = row.get("message")
-        if (row_type not in ("user", "assistant") or row.get("isMeta") is True
-                or not isinstance(message, dict)):
+    at = _time(row.get("timestamp"))
+    model = message.get("model")
+    return (
+        at is not None and at >= turn.started_at
+        and isinstance(message.get("content"), list)
+        and message.get("role", "assistant") == "assistant"
+        and isinstance(model, str) and bool(model.strip()) and not model.lstrip().startswith("<")
+        and row.get("isApiErrorMessage", False) is False
+        and not _repeated(row, "requestId", "timestamp", "parentUuid", "isApiErrorMessage")
+        and not _repeated(message, "usage", "model", "role", "content")
+        and not _repeated(message.get("usage"), "input_tokens", "cache_read_input_tokens",
+                          "cache_creation_input_tokens", "output_tokens")
+    )
+
+
+def _claude_input_peaks(
+    records: list[dict[str, object]], turns: list[_RawTurn], starts: dict[int, int],
+    *, session_id: str, parent_session_id: str | None, partial_tail: bool,
+) -> dict[int, int]:
+    """Certify complete turn measurements without changing legacy usage accounting.
+
+    Use the parser's exact turn boundaries and coalesced response counts. Inspect
+    even rows omitted from the event stream, since a later fragment can disprove
+    the attribution or completion of an earlier one.
+    """
+    excluded: set[int] = {len(turns) - 1} if partial_tail else set()
+    owners: dict[str, int] = {}
+    responses: dict[str, tuple[int, str]] = {}
+    requests: dict[str, str] = {}
+    index = -1
+    for position, row in enumerate(records):
+        index = starts.get(position, index)
+        kind = row.get("type")
+        if _repeated(row, "type", "isMeta", "uuid"):
+            return {}
+        if kind in ("user", "assistant") and row.get("isMeta") is not True:
+            message = row.get("message")
+            if (not isinstance(message, dict)
+                    or _repeated(row, "message", "sessionId", "agentId", "isSidechain")
+                    or _repeated(message, "id")
+                    or row.get("sessionId", parent_session_id or session_id)
+                    != (parent_session_id or session_id)
+                    or row.get("agentId") != (session_id if parent_session_id else None)
+                    or row.get("isSidechain", bool(parent_session_id)) is not bool(parent_session_id)
+                    or row.get("isMeta", False) is not False):
+                return {}
+            if kind == "user" and _ambiguous_claude_request(row, message):
+                return {}
+            if position not in starts:
+                for parent in (row.get("parentUuid"), row.get("sourceToolAssistantUUID")):
+                    if parent is not None and (
+                        not isinstance(parent, str) or owners.get(parent) != index
+                    ):
+                        excluded.add(index)
+            if kind == "assistant":
+                response = _provider_response_id(message.get("id"))
+                model = message.get("model")
+                if index < 0 or not _usable_claude_fragment(row, message, turns[index]):
+                    excluded.add(index)
+                if response is None or not response.strip():
+                    excluded.add(index)
+                else:
+                    owner, original_model = responses.setdefault(
+                        response, (index, model if isinstance(model, str) else ""),
+                    )
+                    if owner != index or original_model != model:
+                        excluded.update((owner, index))
+                    request = row.get("requestId")
+                    if request is not None and (
+                        not isinstance(request, str) or not request.strip()
+                        or requests.setdefault(response, request) != request
+                    ):
+                        excluded.add(index)
+        uuid = row.get("uuid")
+        if isinstance(uuid, str) and uuid and owners.setdefault(uuid, index) != index:
+            return {}
+
+    fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
+    peaks = {}
+    for sequence, turn in enumerate(turns[:AGENT_RUN_READ_MAX_TURNS]):
+        calls = turn.claude_usage_by_response_id
+        if sequence in excluded or turn.usage_invalid or not calls:
             continue
-        if row_type == "user":
-            content = message.get("content")
-            routing = (message, row.get("origin"), row.get("turnOrigin"))
-            if any(isinstance(item, _AmbiguousHistoryObject) for item in routing) or (
-                isinstance(content, list)
-                and any(isinstance(block, _AmbiguousHistoryObject) for block in content)
-            ):
-                return False
-        session = row.get("sessionId")
-        agent = row.get("agentId")
-        sidechain = row.get("isSidechain")
-        if ((session is not None and session != root_session_id)
-                or (agent is not None and agent != sidechain_id)
-                or (sidechain is not None and sidechain is not expect_sidechain)):
-            return False
-    return True
+        if all(usage.keys() >= fields for usage in calls.values()):
+            peaks[sequence] = max(sum(usage[field] for field in fields) for usage in calls.values())
+    return peaks
 
 
 def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
@@ -1265,7 +1325,8 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
     model_events: dict[str, _RawEvent] = {}
     tool_names: dict[str, str] = {}
     seen_tool_calls: set[str] = set()
-    for row in records:
+    starts: dict[int, int] = {}
+    for position, row in enumerate(records):
         if row.get("isMeta") is True or row.get("type") not in ("user", "assistant"):
             continue
         message = row.get("message")
@@ -1312,6 +1373,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
                      or turn_origin_kind == "human")
             )
             prompt = _message_text(message, home=home) if is_human else None
+            starts[position] = len(turns)
             active = _RawTurn(
                 source_id,
                 occurred_at,
@@ -1363,7 +1425,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         response_text = _message_text(message, home=home)
         model_event = model_events.get(message_id) if message_id is not None else None
         if message_id is not None and model_event is None:
-            usage = _record_claude_usage(active, message_id, row, message) or {}
+            usage = _record_claude_usage(active, message_id, message.get("usage")) or {}
             api_error = _claude_api_error(row)
             _event(
                 active,
@@ -1397,7 +1459,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
             if api_error is not None and not model_event.attributes.get("error"):
                 model_event.status = ExecutionStatus.FAILED
                 model_event.attributes["error"] = api_error
-            usage = _record_claude_usage(active, message_id, row, message)
+            usage = _record_claude_usage(active, message_id, message.get("usage"))
             if usage is None:
                 for name in ("input_tokens", "output_tokens"):
                     model_event.attributes[name] = None
@@ -1453,23 +1515,14 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         raise ValueError("unsupported_history")
     for turn in turns:
         _finalize_claude_usage(turn)
-    if _claude_has_one_turn_owner(
-        records, root_session_id=parent_session_id or session_id,
-        sidechain_id=session_id if parent_session_id else None,
-    ):
-        response_owners = Counter(
-            response_id
-            for turn in turns
-            for response_id in (
-                turn.claude_usage_by_response_id.keys() | turn.claude_invalid_response_ids
-            )
-        )
-        for turn in turns:
-            turn.peak_input_context_tokens = _claude_peak_input_context(turn, response_owners)
     return _ParsedHistory(
         session_id, version, turns, parent_session_id, parent_session_id or session_id,
         revision.complete_prefix_bytes, revision.complete_prefix_sha256,
         len(records), revision,
+        input_peaks=_claude_input_peaks(
+            records, turns, starts, session_id=session_id, parent_session_id=parent_session_id,
+            partial_tail=revision.partial_final_line,
+        ),
     )
 
 
@@ -1743,7 +1796,6 @@ def _project_turn(
         request_truncated=request.truncated if request.value else False,
         response_truncated=response.truncated if response.value else False,
         progress_redacted=progress,
-        peak_input_context_tokens=raw.peak_input_context_tokens,
     ), source_turn_id
 
 
@@ -2265,6 +2317,10 @@ def capture_local_agents(
                         recent_traces=recent_traces,
                         source_revision=source_revision,
                         source_path=path,
+                        input_peaks={
+                            bundle.turns[sequence].turn_id: peak
+                            for sequence, peak in parsed.input_peaks.items()
+                        },
                         recent_window_json=(
                             json.dumps(recent_window, ensure_ascii=False, separators=(",", ":"))
                             if recent_window is not None else None
