@@ -144,6 +144,7 @@ from verdict.storage.base import (
 from verdict.storage.run_monitor_facts import run_monitor_facts_from_records
 from verdict.trace_facts import (
     response_admits_judgment,
+    response_marker_updates,
     trace_evaluation_fingerprint,
     trace_evaluation_owner_prefix,
 )
@@ -232,13 +233,13 @@ class InMemoryStorage:
                     "tenant_id",
                     "session_id",
                     "user_id_hash",
-                    "tags",
                     "analysis_started_at_us",
                     "analysis_started_at_state",
                     "analysis_raw_messages_utf8_bytes",
                     "analysis_raw_messages_state",
                 ):
                     setattr(trace, name, copy.deepcopy(getattr(existing, name)))
+                trace.tags = {**copy.deepcopy(existing.tags), **response_marker_updates(trace.tags)}
                 if trace.cluster_id is None and existing.cluster_id is not None:
                     trace.cluster_id = existing.cluster_id
                 if trace.parent_span_id is None and existing.parent_span_id is not None:

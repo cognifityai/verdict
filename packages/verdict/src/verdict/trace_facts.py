@@ -32,6 +32,18 @@ _TERMINAL_REASONS = _TOOL_CALL_FINISH_REASONS | {
 _STREAM = "verdict.stream_completion"
 
 
+def response_marker_updates(tags: dict) -> dict[str, str]:
+    """A same-call update can correct response facts without changing routing.
+
+    Missing keys make no assertion. An explicit malformed value stays unknown,
+    since a JSON null in a merge patch would silently delete a partial marker.
+    """
+    return {
+        key: tags[key] if isinstance(tags[key], str) else "unknown"
+        for key in (_STREAM, RESPONSE_TOOL_CALLS_TAG) if key in tags
+    }
+
+
 def _reason(value: object) -> str:
     return value.strip(" ").lower() if isinstance(value, str) else ""
 

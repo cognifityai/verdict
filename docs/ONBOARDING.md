@@ -1037,6 +1037,9 @@ Capture starts when `verdict.init()` installs the supported provider wrappers.
 By default, bounded redacted content from calls that pass the sampling policy is
 persisted during capture; `capture_content=False` is the explicit metadata-only
 mode. With `buffered_writes=True`, records are queued for a background writer.
+When the queue fills, the caller waits for earlier writes to drain and
+attempts its own write synchronously. A slow store can delay that caller.
+Check write errors after draining before relying on a saved result.
 Start the dashboard against the same store. Home opens with captured activity, monitoring status, one suggested next step, recorded issues, and token usage where Agent Turn totals exist. If you open another section while the first evidence load is pending, that section remains selected after the load.
 
 Optional adjacent-turn review is available in Investigation. Read the prior

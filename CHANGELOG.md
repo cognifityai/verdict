@@ -8,6 +8,10 @@ the product is refined.
 
 ### Changed
 
+- Corrections to stream status and tool count now follow the response on
+  same-trace updates. A full write queue drains earlier updates before the
+  synchronous fallback, which can increase caller latency under overload.
+
 - Dashboard reads preserve the existing database schema, even on first
   load. Opening the dashboard no longer makes older scores appear current
   on a subsequent refresh. The worker sends one startup heartbeat and then
