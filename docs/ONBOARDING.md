@@ -1343,6 +1343,14 @@ After a provider Trace evaluation, **View evaluated traces** opens LLM Calls
 with the selected evaluator and the evaluated-only filter together. If loading
 fails, **Retry loading calls** requests the same selection.
 
+For blank reply and refusal-language rates, only completed calls with
+captured content count. Partial text is inspectable. Behavior distinguishes
+captured responses from the completed text used for its structural checks.
+Run analysis again to refresh earlier reports. After backing up the store,
+open it with the updated storage adapter to refresh the current-score view.
+Until then the read-only dashboard withholds current scores. Review a new
+reference for older trace monitors before resuming comparisons.
+
 Before a judge run exists, Evaluate reports evaluator coverage instead of an empty zero chart. Home presents captured run counts, a source-aware next step, recorded issues, and daily token usage when totals are available; with only recorded issues it links the latest issue day directly to its evidence. Its workspace context separately reports monitor-eligible model calls; Model drift setup shows eligible calls against all stored traces. Eligible calls are completed traces excluding Verdict judge and paired-replay traffic. When turn totals are missing but model calls have totals, Home uses a separately labeled model-call chart without assigning those tokens to sessions. Selecting an issue opens its run evidence; selecting a day opens contributing sessions and turns when that attribution exists. A saved recurring schedule is distinguished from a recently seen worker heartbeat, and an old historical monitor preview is never presented as an active no-alert result. Model drift setup shows prospective collection, pending evaluator results, insufficient evidence, alert, no alert, and stale reference as separate states. A grouped reference must have at least one metric within one group that meets the reviewed sample floor before activation. The comparison controls are under **Advanced comparison settings**. Groups begin with recorded source/provider/model evidence; semantic fitting remains an optional reviewed action when suitable model-call prompts exist.
 Monitoring verifies recurring execution from a completed worker check on the
 current saved plan revision and a recent worker heartbeat. A later manual
@@ -1547,7 +1555,7 @@ labels. Check a sample against labels you trust before relying on them.
 | Capability | Provider key? |
 |---|---|
 | Capture (traces, tokens, latency, estimated cost, errors) | No |
-| Structural cohort checks (provider error / blank captured response text / refusal) | No |
+| Structural cohort checks (provider error / blank completed reply / refusal) | No |
 | Lexical embedding drift (built-in hash fallback) | No |
 | Semantic embedding drift (local MiniLM; extra install) | No |
 | Intent clustering | No |

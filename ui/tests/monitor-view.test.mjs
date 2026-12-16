@@ -324,6 +324,7 @@ test("monitor status shows active authority beside a newer candidate", async () 
   assert.match(html, /EXPLORATORY HISTORICAL COMPARISON/);
   assert.match(html, /Blank reply rate/);
   assert.match(html, /no answer text and no tool call/);
+  assert.match(html, /Partial, cut-off and unknown outcomes are excluded/);
 });
 
 test("blank captured text alerts describe a change without claiming a quality regression", async () => {

@@ -179,7 +179,11 @@ from verdict.storage.turn_tool_evidence import (
     read_turn_evidence_batch,
     tool_origin_aggregate_sql,
 )
-from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
+from verdict.trace_facts import (
+    TERMINAL_REASON_SQL,
+    trace_evaluation_fingerprint,
+    trace_evaluation_owner_prefix,
+)
 
 
 def _trace_tenant_clause(requested: str, column: str = "tenant_id") -> str:
@@ -207,7 +211,7 @@ _EVALUABLE_LOCAL_TURN = (
 # Bump this marker whenever _SCHEMA or the startup migrations below change.
 # It is committed with those changes so an already-current process restart
 # does not take DDL locks against active evidence writers.
-_SCHEMA_REVISION = "schema_trace_evaluation_evidence_v2"
+_SCHEMA_REVISION = "schema_trace_response_eligibility_v3"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_snapshots (
@@ -1002,9 +1006,16 @@ class PostgresStorage:
                 cur.execute("ALTER TABLE traces ADD COLUMN IF NOT EXISTS evaluation_fingerprint TEXT")
                 self._backfill_trace_evaluation(cur)
                 cur.execute(
-                    "CREATE OR REPLACE VIEW current_judgments AS SELECT j.* FROM judgments j "
-                    "JOIN traces t ON t.trace_id=j.trace_id "
-                    "WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint"
+                    f"""CREATE OR REPLACE VIEW current_judgments AS
+                    SELECT j.*, 1 AS response_checked_v3 FROM judgments j
+                    JOIN traces t ON t.trace_id=j.trace_id
+                    WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint
+                    AND (t.tags IS NULL OR jsonb_typeof(t.tags)='object')
+                    AND ((t.finish_reason IS NULL AND NOT COALESCE(
+                            t.tags ?| ARRAY['verdict.stream_completion','verdict.response_tool_calls'], false))
+                         OR (lower(trim(t.finish_reason)) IN ({TERMINAL_REASON_SQL})
+                             AND (NOT COALESCE(t.tags ? 'verdict.stream_completion', false)
+                                  OR t.tags->>'verdict.stream_completion'='complete')))"""
                 )
                 for col, ddl in [
                     ("tenant_id", "TEXT"),

@@ -232,3 +232,64 @@ def test_reopening_backfills_multiple_batches_without_rebinding_judgments(store)
         assert len(reopened.list_judgments_for_trace("batch-0259", include_stale=True)) == 1
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("during_call", [True, False])
+def test_incomplete_status_hides_current_score_without_rewriting_history(store, during_call):
+    original = replace(trace(), finish_reason="stop")
+    store.insert_trace(original)
+
+    def suspend():
+        store.insert_trace(replace(original, finish_reason="in_progress"))
+
+    provider = Provider(suspend if during_call else lambda: None)
+    result = evaluate(store, provider=provider)
+    if during_call:
+        assert result["stale"] == 1 and result["completed"] == 0
+    else:
+        assert result["completed"] == 1
+        suspend()
+    assert provider.calls == 1
+    assert store.list_judgments_for_trace("answer") == []
+    [historical] = store.list_judgments_for_trace("answer", include_stale=True)
+    assert store.list_judgments_for_cluster("group", limit=10) == []
+    assert not store.has_completed_judgment("answer", result["evaluatorFingerprint"])
+    plan = preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)
+    assert plan["plannedCalls"] == plan["eligible"] == 0
+    store.insert_trace(original)
+    assert store.list_judgments_for_trace("answer") == [historical]
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["alreadyJudged"] == 1
+
+
+@pytest.mark.parametrize("finish,tags", [
+    ("stop", {"verdict.stream_completion": "partial"}),
+    (None, {"verdict.response_tool_calls": "0"}), ("length", {}), ("unknown", {}),
+])
+def test_an_explicitly_unfinished_capture_cannot_admit_a_saved_score(store, finish, tags):
+    row = replace(trace(), finish_reason=finish, tags=tags)
+    store.insert_trace(row)
+    store.insert_judgment(Judgment(trace_id=row.trace_id,
+                                  evaluated_trace_fingerprint=trace_evaluation_fingerprint(row)))
+    assert len(store.list_judgments_for_trace("answer", include_stale=True)) == 1
+    assert store.list_judgments_for_trace("answer") == []
+    assert preview_evaluation(store, tenant_id="tenant-a", config=CONFIG)["eligible"] == 0
+
+
+def test_dashboard_rejects_pre_completion_view_until_explicit_open(tmp_path):
+    import sqlite3
+
+    from verdict.dashboard.app import build_bundle
+
+    path = tmp_path / "view.db"
+    store = SQLiteStorage(str(path))
+    store.insert_trace(replace(trace(), finish_reason="stop"))
+    assert evaluate(store)["completed"] == 1
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP VIEW current_judgments")
+        connection.execute("CREATE VIEW current_judgments AS SELECT j.* FROM judgments j "
+                           "JOIN traces t ON t.trace_id=j.trace_id "
+                           "WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint")
+    assert build_bundle(path, registry_tenant="tenant-a")["meta"]["totalJudged"] == 0
+    SQLiteStorage(str(path)).close()
+    assert build_bundle(path, registry_tenant="tenant-a")["meta"]["totalJudged"] == 1

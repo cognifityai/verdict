@@ -8,6 +8,11 @@ the product is refined.
 
 ### Changed
 
+- Incomplete responses no longer contribute measured blank, refusal or
+  structural rates. Current scores exclude explicitly incomplete evidence
+  while preserving history. Refresh analysis and review a new monitor
+  reference after updating the store.
+
 - Judge identities now include their destination. Rebuild evaluator references
   when adopting the new identity. Custom judge providers must declare a fixed
   base or destination fingerprint. Native clients reject ambiguous endpoints

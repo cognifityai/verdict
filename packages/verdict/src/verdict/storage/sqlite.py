@@ -167,7 +167,11 @@ from verdict.storage.turn_tool_evidence import (
     read_turn_evidence_batch,
     tool_origin_aggregate_sql,
 )
-from verdict.trace_facts import trace_evaluation_fingerprint, trace_evaluation_owner_prefix
+from verdict.trace_facts import (
+    TERMINAL_REASON_SQL,
+    trace_evaluation_fingerprint,
+    trace_evaluation_owner_prefix,
+)
 
 
 def _trace_tenant_clause(requested: str, column: str = "tenant_id") -> str:
@@ -1128,9 +1132,22 @@ class SQLiteStorage:
                     last_trace_id = rows[-1][0]
                 self._conn.execute("DROP VIEW IF EXISTS current_judgments")
                 self._conn.execute(
-                    "CREATE VIEW current_judgments AS SELECT j.* FROM judgments j "
-                    "JOIN traces t ON t.trace_id=j.trace_id "
-                    "WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint"
+                    f"""CREATE VIEW current_judgments AS
+                    SELECT j.*, 1 AS response_checked_v3 FROM judgments j
+                    JOIN traces t ON t.trace_id=j.trace_id
+                    WHERE j.local_recent_evidence_fingerprint=t.evaluation_fingerprint
+                    AND CASE WHEN t.tags_json IS NULL THEN
+                        (t.finish_reason IS NULL OR lower(trim(t.finish_reason)) IN ({TERMINAL_REASON_SQL}))
+                    WHEN json_valid(t.tags_json) THEN
+                        json_type(t.tags_json)='object' AND (
+                            (t.finish_reason IS NULL
+                             AND json_type(t.tags_json,'$."verdict.stream_completion"') IS NULL
+                             AND json_type(t.tags_json,'$."verdict.response_tool_calls"') IS NULL)
+                            OR (lower(trim(t.finish_reason)) IN ({TERMINAL_REASON_SQL})
+                                AND (json_type(t.tags_json,'$."verdict.stream_completion"') IS NULL
+                                     OR json_extract(t.tags_json,'$."verdict.stream_completion"')='complete'))
+                        )
+                    ELSE 0 END"""
                 )
                 self._conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_trace_evaluation
                     AFTER UPDATE OF prompt_redacted,response_redacted,error,ended_at,tenant_id ON traces
