@@ -67,6 +67,8 @@ from verdict.local_source_revision import (
     LocalSourceRevision,
     local_scope_partial,
     same_recent_window,
+    same_turn_usage,
+    snapshot_input_peak,
     validate_recent_window_json,
     verify_retained_local_evidence,
     verify_source_revision,
@@ -165,6 +167,7 @@ class InMemoryStorage:
         self._local_recent_facts: dict[
             tuple[str, str, str], tuple[LocalRecentFact, str]
         ] = {}
+        self._local_input_peaks: dict[tuple[str, str], dict[str, int]] = {}
         self._local_tail_turns: dict[tuple[str, str, str], AgentTurn] = {}
         self._local_projection_complete: set[tuple[str, str]] = set()
         self._local_recent_trace_evidence: dict[str, str] = {}
@@ -338,6 +341,7 @@ class InMemoryStorage:
         historical_facts=(),
         full_projection=None,
         recent_traces=(),
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: tuple[str, ...] = (),
     ) -> None:
         sanitized, capture_traces, linked_trace_ids = prepare_agent_capture(bundle, traces)
@@ -358,7 +362,7 @@ class InMemoryStorage:
             recent_window_json=recent_window_json,
             recent_facts=recent_facts, historical_facts=historical_facts,
             full_projection=full_projection,
-            automatic_turn_ids=automatic_turn_ids,
+            input_peaks=input_peaks, automatic_turn_ids=automatic_turn_ids,
         )
 
     def append_agent_capture(
@@ -382,6 +386,7 @@ class InMemoryStorage:
         recent_facts: tuple[LocalRecentFact, ...] = (),
         historical_facts: tuple[LocalRecentFact, ...] = (),
         full_projection: LocalFullProjection | None = None,
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: tuple[str, ...] = (),
     ) -> None:
         window = (validate_recent_window_json(
@@ -622,6 +627,11 @@ class InMemoryStorage:
             self._import_sources[source_key] = copy.deepcopy(source)
             if local_revision is not None:
                 self._local_source_revisions[source_key] = local_revision
+                self._local_input_peaks[run_key] = {
+                    turn.turn_id: peak
+                    for turn, merged in zip(capture.turns, turns, strict=True)
+                    if (peak := snapshot_input_peak(input_peaks, turn, merged)) is not None
+                }
                 self._local_tail_turns = {
                     key: value for key, value in self._local_tail_turns.items()
                     if key[:2] != run_key
@@ -640,6 +650,11 @@ class InMemoryStorage:
                 elif (window is None and self._local_recent_windows.get(run_key, {}).get("schema")
                       == "local-recent-window-v2"):
                     self._local_recent_windows.pop(run_key, None)
+            elif run_key in self._local_input_peaks:
+                for turn in turns:
+                    previous = self._agent_turns.get((tenant_id, run.run_id, turn.turn_id))
+                    if not same_turn_usage(previous, turn):
+                        self._local_input_peaks[run_key].pop(turn.turn_id, None)
             self._agent_runs[run_key] = copy.deepcopy(run)
             self._agent_turns.update(
                 {(tenant_id, run.run_id, turn.turn_id): copy.deepcopy(turn) for turn in turns}

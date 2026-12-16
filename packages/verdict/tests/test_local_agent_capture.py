@@ -2569,6 +2569,499 @@ def test_claude_rescan_reconciles_legacy_truncate_then_redact_boundary(
         storage.close()
 
 
+def _input_detail(root: Path, *, capture_content: bool = True) -> list[dict]:
+    database = str(root / "capture.db")
+    storage = SQLiteStorage(database)
+    try:
+        assert capture_local_agents(
+            storage, tenant_id="local", claude_root=root, capture_content=capture_content,
+        ).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+        return build_agent_run_detail(database, tenant="local", run_id=bundle.run.run_id)["turns"]
+    finally:
+        storage.close()
+
+
+@pytest.mark.parametrize("case", [
+    "incomplete-larger", "blank-id", "missing-time", "missing-content", "different-request",
+    "different-model", "earlier-than-request", "foreign-parent", "foreign-tool-parent", "malformed-request",
+    "orphan", "partial-line", "invalid-error-flag", "conflicting-role",
+])
+def test_peak_input_does_not_select_a_trustworthy_subset(tmp_path: Path, case: str) -> None:
+    request, first, second = _claude_records()[:3]
+    rows = [request, first, second]
+    other = second["message"]
+    if case == "incomplete-larger":
+        other.update(id="another", usage={"input_tokens": 100_000, "output_tokens": 2})
+    elif case == "blank-id":
+        other["id"] = " "
+    elif case == "missing-time":
+        del second["timestamp"]
+    elif case == "missing-content":
+        del other["content"]
+        other["usage"]["input_tokens"] = 99
+    elif case == "different-request":
+        first["requestId"], second["requestId"] = "first", "other"
+    elif case == "different-model":
+        other["model"] = "different"
+    elif case == "earlier-than-request":
+        second["timestamp"] = "2026-08-30T10:59:59Z"
+    elif case == "foreign-parent":
+        rows.insert(0, {**request, "uuid": "previous"})
+        second["parentUuid"] = "previous"
+    elif case == "foreign-tool-parent":
+        rows.insert(0, {**request, "uuid": "previous"})
+        rows.insert(2, {**request, "uuid": "tool-result", "sourceToolAssistantUUID": "previous"})
+    elif case == "malformed-request":
+        rows.insert(2, {**request, "uuid": "missing", "message": None})
+    elif case == "orphan":
+        rows.insert(0, {**first, "uuid": "orphan"})
+    elif case == "invalid-error-flag":
+        first["isApiErrorMessage"] = "true"
+    elif case == "conflicting-role":
+        other["role"] = "user"
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, rows)
+    if case == "partial-line":
+        with path.open("a") as handle:
+            handle.write('{"type":"assistant"')
+    assert all("peakInputContextTokens" not in t["tokenUsage"] for t in _input_detail(tmp_path))
+
+
+def test_peak_input_isolated_across_turns_and_partial_tail(tmp_path: Path) -> None:
+    request, first = _claude_records()[:2]
+    rows = []
+    for i, response in enumerate(("shared", "shared", "independent", "last")):
+        rows.extend([
+            {**request, "uuid": f"user-{i}"},
+            {**first, "uuid": f"answer-{i}",
+             "message": {**first["message"], "id": response, "content": []}},
+        ])
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, rows)
+    with path.open("a") as handle:
+        handle.write('{"type":"assistant"')
+    turns = _input_detail(tmp_path)
+    assert [t["tokenUsage"].get("peakInputContextTokens") for t in turns] == [None, None, 36, None]
+
+
+@pytest.mark.parametrize("link", ["direct", "progress", "forward", "duplicate", "valid"])
+def test_peak_input_follows_parentage_through_intermediate_records(tmp_path: Path, link: str) -> None:
+    request, first = _claude_records()[:2]
+    first["message"]["content"] = []
+    second = {**first, "uuid": "second", "message": {**first["message"], "id": "msg-2"}}
+    rows = [request, first, {**request, "uuid": "u2", "parentUuid": first["uuid"]}, second]
+    parent = first["uuid"]
+    if link in {"progress", "valid"}:
+        rows.extend([
+            {"type": "progress", "uuid": "p1",
+             "parentUuid": "second" if link == "valid" else parent},
+            {"type": "progress", "uuid": "p2", "parentUuid": "p1"},
+        ])
+        parent = "p2"
+    late = {**second, "uuid": "late", "parentUuid": "future" if link == "forward" else parent,
+            "message": {**second["message"], "id": "late-call"}}
+    if link == "duplicate":
+        late["parentUuid"] = "second"
+    _write_jsonl(tmp_path / "session.jsonl", rows)
+    with (tmp_path / "session.jsonl").open("a") as handle:
+        source = json.dumps(late)
+        if link == "duplicate":
+            source = source.replace('"type":', '"sourceToolAssistantUUID":"assistant-1",'
+                                    '"sourceToolAssistantUUID":"second","type":')
+        handle.write(source + "\n")
+        if link == "forward":
+            handle.write('{"type":"progress","uuid":"future","parentUuid":"assistant-1"}\n')
+    peaks = [t["tokenUsage"].get("peakInputContextTokens") for t in _input_detail(tmp_path)]
+    assert peaks == ([36, 36] if link == "valid" else [None, None])
+
+
+@pytest.mark.parametrize(("identity", "linked", "expected"), [
+    ('"sessionId":"claude-session-1","isSidechain":false', True, 36),
+    ('"sessionId":"other"', True, None),
+    ('"sessionId":"other"', False, 36),
+    ('"agentId":"child"', True, None),
+    ('"isSidechain":true', True, None),
+    ('"sessionId":"other","sessionId":"claude-session-1"', True, None),
+    ('"sessionId":"claude-session-1","sessionId":"other"', True, None),
+])
+def test_peak_input_checks_ownership_on_referenced_progress(
+    tmp_path: Path, identity: str, linked: bool, expected: int | None,
+) -> None:
+    request, first = _claude_records()[:2]
+    first["parentUuid"] = "p2" if linked else "user-1"
+    (tmp_path / "session.jsonl").write_text(
+        json.dumps(request) + "\n"
+        '{"type":"progress","uuid":"p1","parentUuid":"user-1",' + identity + '}\n'
+        '{"type":"progress","uuid":"p2","parentUuid":"p1"}\n' + json.dumps(first) + "\n"
+    )
+    [turn] = _input_detail(tmp_path)
+    assert turn["tokenUsage"].get("peakInputContextTokens") == expected
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres", "memory", "buffered"])
+def test_peak_input_generic_update_invalidates_only_changed_usage(tmp_path: Path, backend: str) -> None:
+    request, first = _claude_records()[:2]
+    first["message"].update(content=[], stop_reason="end_turn")
+    _write_jsonl(tmp_path / "session.jsonl", [
+        request, first, {**request, "uuid": "u2"},
+        {**first, "uuid": "second", "message": {**first["message"], "id": "msg-2"}},
+    ])
+    with ExitStack() as stack:
+        database = str(tmp_path / "test.db")
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            database = stack.enter_context(isolated_test_dsn(dsn))
+            storage = PostgresStorage(database)
+        elif backend == "memory":
+            storage = InMemoryStorage()
+        else:
+            storage = SQLiteStorage(database)
+            if backend == "buffered":
+                storage = BufferedStorage(storage)
+        stack.callback(storage.close)
+        assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+        turn, other = bundle.turns
+        service = AgentCaptureService(storage)
+        changed = replace(turn, input_tokens=912, total_tokens=939)
+        for incoming, expected in [(turn, 36), (changed, None), (changed, None)]:
+            service.append(evidence_contract.AgentCaptureBatch(bundle.session, bundle.run, (incoming,)))
+            if backend == "memory":
+                peaks = storage._local_input_peaks[("local", bundle.run.run_id)]
+                assert [peaks.get(t.turn_id) for t in (turn, other)] == [expected, 36]
+            else:
+                detail = build_agent_run_detail(database, tenant="local", run_id=bundle.run.run_id)
+                assert [t["tokenUsage"].get("peakInputContextTokens")
+                        for t in detail["turns"]] == [expected, 36]
+
+
+def test_peak_input_conflicting_request_time(tmp_path: Path) -> None:
+    request, first = _claude_records()[:2]
+    source = json.dumps(request).replace('"timestamp":', '"timestamp": "2026-08-31T00:00:00Z", "timestamp":')
+    (tmp_path / "session.jsonl").write_text(source + "\n" + json.dumps(first) + "\n")
+    [turn] = _input_detail(tmp_path)
+    assert "peakInputContextTokens" not in turn["tokenUsage"]
+
+
+def test_peak_input_protected_number_and_corrupt_optional_column(tmp_path: Path) -> None:
+    request, first = _claude_records()[:2]
+    protected = 4111111111111111
+    first["message"]["usage"].update(
+        input_tokens=10**15, cache_read_input_tokens=2 * 10**15,
+        cache_creation_input_tokens=protected - 3 * 10**15,
+    )
+    _write_jsonl(tmp_path / "session.jsonl", [request, first])
+    [turn] = _input_detail(tmp_path)
+    assert "peakInputContextTokens" not in turn["tokenUsage"]
+    database = str(tmp_path / "capture.db")
+    with sqlite3.connect(database) as db:
+        run, peak = db.execute("SELECT run_id,local_peak_input_tokens FROM agent_turns").fetchone()
+        assert peak is None
+        update = "UPDATE agent_turns SET local_peak_input_tokens=?"
+        for value in (-1, 1.25, 2**53):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(update, (value,))
+        db.execute("PRAGMA ignore_check_constraints = ON")
+        for value in (-1, 1.25, 2**53, protected, protected + 1):
+            db.execute(update, (value,))
+            db.commit()
+            [read] = build_agent_run_detail(database, tenant="local", run_id=run)["turns"]
+            assert "peakInputContextTokens" not in read["tokenUsage"]
+
+
+def test_peak_input_buffered_rescan_rolls_back_with_checkpoint(tmp_path: Path) -> None:
+    path = tmp_path / "session.jsonl"
+    request, first = _claude_records()[:2]
+    _write_jsonl(path, [request, first])
+    [turn] = _input_detail(tmp_path)
+    assert turn["tokenUsage"]["peakInputContextTokens"] == 36
+    with path.open("a") as handle:
+        handle.write('{"type":"assistant"')
+    database = str(tmp_path / "capture.db")
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TRIGGER reject_revision BEFORE UPDATE OF local_full_sha256
+            ON import_sources BEGIN SELECT RAISE(ABORT, 'failed checkpoint'); END""")
+        storage = BufferedStorage(SQLiteStorage(database))
+        try:
+            assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).skipped == 1
+            assert db.execute("SELECT local_peak_input_tokens FROM agent_turns").fetchone() == (36,)
+            db.execute("DROP TRIGGER reject_revision")
+            assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
+            assert db.execute("SELECT local_peak_input_tokens FROM agent_turns").fetchone() == (None,)
+        finally:
+            storage.close()
+
+
+def test_peak_input_stream_order_and_failed_fragments(tmp_path: Path) -> None:
+    from itertools import permutations
+
+    request, *parts = _claude_records()[:4]
+    counts = [{"input_tokens": 12}, {"cache_read_input_tokens": 20},
+              {"cache_creation_input_tokens": 4, "output_tokens": 3}]
+    for row, usage in zip(parts, counts, strict=True):
+        row["message"].update(model="unknown-future-model", usage=usage, content=[])
+    for index, order in enumerate(permutations(parts)):
+        for failed in (False, True):
+            root = tmp_path / f"{index}-{failed}"
+            rows = list(order)
+            if failed:
+                rows.insert(index % 4, {
+                    **parts[0], "uuid": "notice", "isApiErrorMessage": True, "timestamp": None,
+                })
+            _write_jsonl(root / "session.jsonl", [request, *rows])
+            [turn] = _input_detail(root)
+            assert turn["tokenUsage"].get("peakInputContextTokens") == (None if failed else 36)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_peak_input_ambiguous_owner_does_not_depend_on_last_json_key(
+    tmp_path: Path, reverse: bool,
+) -> None:
+    request, first, second = _claude_records()[:3]
+    following = {**request, "uuid": "user-2"}
+    ids = ["msg-1", "msg-2"]
+    if reverse:
+        ids.reverse()
+    source = json.dumps(second).replace('"id": "msg-1"', f'"id": "{ids[0]}", "id": "{ids[1]}"')
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, [request, first, following])
+    with path.open("a") as handle:
+        handle.write(source + "\n")
+    turns = _input_detail(tmp_path)
+    assert len(turns) == 2
+    assert all("peakInputContextTokens" not in t["tokenUsage"] for t in turns)
+
+
+def test_peak_input_ignores_unrelated_repeated_metadata_without_affecting_price(tmp_path: Path) -> None:
+    from verdict.dashboard.app import build_agent_insights_bundle
+
+    request, response = _claude_records()[:2]
+    response["message"]["stop_reason"] = "end_turn"
+    source = json.dumps(response).replace('"message":', '"version": "1", "version": "1", "message":')
+    (tmp_path / "session.jsonl").write_text(
+        json.dumps(request) + "\n" + source + '\n{"type":"progress","ui":1,"ui":1}\n'
+    )
+    [turn] = _input_detail(tmp_path)
+    assert turn["tokenUsage"]["totalTokens"] == 39
+    assert turn["tokenUsage"]["peakInputContextTokens"] == 36
+    performance = build_agent_insights_bundle(tmp_path / "capture.db", tenant="local")["performance"]
+    assert performance["agentTurnsPriced"] == 1
+
+
+@pytest.mark.parametrize("additional", [{"input_tokens": 1}, {"input_tokens": 100_000}])
+def test_peak_input_does_not_mix_new_calls_with_retained_totals(tmp_path: Path, additional) -> None:
+    request, first = _claude_records()[:2]
+    first["message"].update(stop_reason="end_turn", content=[])
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, [request, first])
+    [original] = _input_detail(tmp_path)
+    assert original["tokenUsage"]["peakInputContextTokens"] == 36
+    new = {**first, "uuid": "next", "message": {
+        **first["message"], "id": "next-response",
+        "usage": {**additional, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 1},
+    }}
+    with path.open("a") as handle:
+        handle.write(json.dumps(new) + "\n")
+    [rescanned] = _input_detail(tmp_path)
+    assert rescanned["tokenUsage"]["totalTokens"] == 39
+    assert "peakInputContextTokens" not in rescanned["tokenUsage"]
+
+
+@pytest.mark.parametrize("field", ["peak_input_context_tokens", "local_peak_input_tokens"])
+def test_peak_input_is_not_a_producer_field(tmp_path: Path, field: str) -> None:
+    from verdict.agent_transport import FileCaptureSink, import_capture_records
+
+    _write_jsonl(tmp_path / "session.jsonl", _claude_records())
+    _input_detail(tmp_path)
+    storage = SQLiteStorage(str(tmp_path / "capture.db"))
+    try:
+        [bundle] = storage.list_agent_run_bundles("local")
+        payload = json.loads(evidence_contract.agent_run_bundle_to_json(bundle))
+        payload["turns"][0][field] = 4111111111111111
+        for decode in (evidence_contract.agent_run_bundle_from_json,
+                       evidence_contract.agent_capture_batch_from_json):
+            with pytest.raises(ValueError):
+                decode(json.dumps(payload))
+        batch = evidence_contract.AgentCaptureBatch(bundle.session, bundle.run, bundle.turns)
+        sink = FileCaptureSink(tmp_path / "spool", redaction_mode="redact", redaction_secret=None)
+        sink.capture_agent(batch)
+        sink.close()
+        [segment] = (tmp_path / "spool").iterdir()
+        assert field not in json.loads(segment.read_text())["record"]["batch"]["turns"][0]
+        assert import_capture_records(segment, storage).stored == 1
+        detail = build_agent_run_detail(tmp_path / "capture.db", tenant="local", run_id=bundle.run.run_id)
+        assert detail["turns"][0]["tokenUsage"]["peakInputContextTokens"] == 54
+    finally:
+        storage.close()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_claude_peak_call_input_context_reaches_the_turn_on_any_event_page(
+    tmp_path: Path, backend: str,
+) -> None:
+    root = tmp_path / "claude"
+    records = _claude_records()
+    records[0]["message"]["content"] = "Check the build for tester@example.com"
+    for record in records[1:4]:
+        record["message"]["usage"]["output_tokens"] = 300
+    records[5]["message"]["usage"] = {"input_tokens": 18, "cache_read_input_tokens": 30}
+    records[6]["message"]["usage"] = {"cache_creation_input_tokens": 6, "output_tokens": 5}
+    records[7]["message"]["usage"] = {}
+    _write_jsonl(root / "session.jsonl", records)
+
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            storage_url = stack.enter_context(isolated_test_dsn(dsn))
+            storage = PostgresStorage(storage_url)
+        else:
+            storage_url = str(tmp_path / "verdict.db")
+            storage = SQLiteStorage(storage_url)
+        stack.callback(storage.close)
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+        route = f"/api/runs/{bundle.run.run_id}"
+        with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
+            first = client.get(route, params={"event_limit": 1})
+            assert first.status_code == 200
+            assert first.json()["page"]["truncated"]
+            [turn] = first.json()["turns"]
+            assert turn["request"] == "Check the build for <EMAIL>"
+            assert turn["tokenUsage"]["totalTokens"] == 395
+            assert turn["tokenUsage"]["peakInputContextTokens"] == 54
+            later = client.get(route, params={"event_limit": 1, "event_offset": 2})
+            assert later.status_code == 200
+            assert later.json()["turns"] == first.json()["turns"]
+        with TestClient(create_app(storage=storage_url, tenant_id="separate-tenant")) as client:
+            assert client.get(route).status_code == 404
+        # A generic producer can replay this turn, but cannot change its local measurement.
+        batch = evidence_contract.AgentCaptureBatch(bundle.session, bundle.run, bundle.turns)
+        payload = json.loads(evidence_contract.agent_capture_batch_to_json(batch))
+        assert "peak_input_context_tokens" not in payload["turns"][0]
+        AgentCaptureService(storage).append(batch)
+        detail = build_agent_run_detail(storage_url, tenant="local", run_id=bundle.run.run_id)
+        assert detail["turns"][0]["tokenUsage"]["peakInputContextTokens"] == 54
+        with (root / "session.jsonl").open("a") as history:
+            history.write(json.dumps({
+                **records[-1], "uuid": "assistant-2-conflict",
+                "message": {**records[-1]["message"], "usage": {"cache_creation_input_tokens": 99}},
+            }) + "\n")
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
+            changed = client.get(route)
+            assert changed.status_code == 200
+            [updated] = changed.json()["turns"]
+            assert updated["turnId"] == turn["turnId"]
+            assert updated["tokenUsage"]["totalTokens"] == 395
+            assert "peakInputContextTokens" not in updated["tokenUsage"]
+
+
+@pytest.mark.parametrize(("input_usage", "expected"), [
+    ({"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, None),
+    ({"input_tokens": 7, "cache_creation_input_tokens": 0}, None),
+    ({"input_tokens": 7, "cache_read_input_tokens": 0}, None),
+    ({"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, 0),
+    ({"input_tokens": 7, "cache_read_input_tokens": True, "cache_creation_input_tokens": 0}, None),
+    ({
+        "input_tokens": 2**53 - 1, "cache_read_input_tokens": 1,
+        "cache_creation_input_tokens": 0,
+    }, None),
+])
+def test_claude_peak_call_input_context_requires_usable_reported_counts(
+    tmp_path: Path, input_usage: dict[str, int], expected: int | None,
+) -> None:
+    records = _claude_records()[:2]
+    records[1]["message"]["usage"] = input_usage
+    root = tmp_path / "claude"
+    _write_jsonl(root / "session.jsonl", records)
+    [turn] = _input_detail(root, capture_content=False)
+    assert turn["tokenUsage"].get("peakInputContextTokens") == expected
+    assert turn["request"] is None
+
+
+@pytest.mark.parametrize("duplicate_member", [
+    "cache_read_input_tokens", "usage", "message", "synthetic", None,
+])
+def test_claude_peak_call_input_context_omits_ambiguous_or_synthetic_evidence(
+    tmp_path: Path, duplicate_member: str | None,
+) -> None:
+    request, response = _claude_records()[:2]
+    if duplicate_member in (None, "synthetic"):
+        response["isApiErrorMessage"] = duplicate_member is None
+        response["message"]["model"] = "<synthetic>"
+        response["message"]["usage"] = dict.fromkeys(response["message"]["usage"], 0)
+    source = json.dumps(response)
+    if duplicate_member not in (None, "synthetic"):
+        member = f'"{duplicate_member}": '
+        assert source.count(member) == 1
+        duplicate_value = "21" if duplicate_member == "cache_read_input_tokens" else "{}"
+        source = source.replace(member, f"{member}{duplicate_value}, {member}", 1)
+    (tmp_path / "session.jsonl").write_text(f"{json.dumps(request)}\n{source}\n")
+    [turn] = _input_detail(tmp_path)
+    assert "peakInputContextTokens" not in turn["tokenUsage"]
+
+
+@pytest.mark.parametrize(("record_index", "other_owner"), [
+    (1, {"sessionId": "different-session"}),
+    (5, {"isSidechain": True, "agentId": "different-agent"}),
+    (0, {"sessionId": "foreign-user-session"}),
+])
+def test_claude_peak_call_input_context_requires_one_source_owner(
+    tmp_path: Path, record_index: int, other_owner: dict[str, object],
+) -> None:
+    records = _claude_records()
+    records[record_index].update(other_owner)
+    _write_jsonl(tmp_path / "session.jsonl", records)
+    [turn] = _input_detail(tmp_path)
+    assert turn["tokenUsage"]["totalTokens"] == 98
+    assert "peakInputContextTokens" not in turn["tokenUsage"]
+
+
+@pytest.mark.parametrize(("member", "ambiguous"), [
+    ('"type": "user"', '"type": "user", "type": "assistant"'),
+    ('"type": "user"', '"type": "assistant", "type": "user"'),
+    ('"isMeta": false', '"isMeta": false, "isMeta": true'),
+    ('"isMeta": false', '"isMeta": true, "isMeta": false'),
+    ('"type": "text"', '"type": "text", "type": "tool_result"'),
+    ('"kind": "human"', '"kind": "task_notification", "kind": "human"'),
+])
+def test_claude_peak_call_input_context_requires_unambiguous_request_boundaries(
+    tmp_path: Path, member: str, ambiguous: str,
+) -> None:
+    records = _claude_records()
+    request = {
+        **records[0], "uuid": "user-2", "timestamp": "2026-08-30T11:01:00Z",
+        "isMeta": False, "origin": {"kind": "human"},
+        "message": {"content": [{"type": "text", "text": "Another request"}]},
+    }
+    response = {
+        **records[-1], "uuid": "assistant-3", "timestamp": "2026-08-30T11:01:01Z",
+        "message": {**records[-1]["message"], "id": "msg-3"},
+    }
+    source = json.dumps(request)
+    assert source.count(member) == 1
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, records)
+    with path.open("a") as history:
+        history.write(source.replace(member, ambiguous, 1) + "\n")
+        history.write(json.dumps(response) + "\n")
+    turns = _input_detail(tmp_path)
+    assert turns and all("peakInputContextTokens" not in turn["tokenUsage"] for turn in turns)
+
+
 def test_claude_split_response_can_complete_trace_usage_on_a_later_row(
     tmp_path: Path,
 ) -> None:

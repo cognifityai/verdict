@@ -6,6 +6,13 @@ the product is refined.
 
 ## [Unreleased]
 
+### Added
+
+- Expanded Claude Code turns show the largest recorded input context of one
+  model call alongside the request. The count includes uncached input, cache
+  reads, and cache creation. Incomplete or ambiguous calls withhold the turn’s
+  peak. Rescan earlier imports to populate this field.
+
 ### Changed
 
 - Anthropic SDK capture records prompt-cache tokens. Anthropic reports cache
