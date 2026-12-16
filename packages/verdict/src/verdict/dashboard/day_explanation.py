@@ -17,6 +17,7 @@ from verdict.dashboard.evaluator_lab import _destination, _uses_public_list_pric
 from verdict.dashboard.scoped_evaluation import _LOCK, _cross_process_scoped_guard
 from verdict.dashboard.setup_routes import SetupRoutes
 from verdict.dashboard.spend_limit import within_static_spend_limit
+from verdict.judge_destination import provider_destination
 from verdict.pricing import compute_exact_list_price_usd
 from verdict.redaction import redact_structure
 
@@ -103,7 +104,7 @@ def preview_day_explanation(storage_url: str, *, tenant: str, config: dict[str, 
     day, provider, model = _config(config)
     report = build_agent_usage_bundle(storage_url, tenant=tenant, day=day)
     context = _context(report)
-    destination, binding = _destination(provider, {"evaluator_config": {}})
+    destination, binding, digest = _destination(provider, {"evaluator_config": {}})
     messages = [
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": "Why did this UTC day use this many reported tokens?\n" +
@@ -124,7 +125,7 @@ def preview_day_explanation(storage_url: str, *, tenant: str, config: dict[str, 
                 if planned and _uses_public_list_price(provider) else None)
     preview = {
         "day": day, "provider": provider, "model": model,
-        "destination": destination, "planFingerprint": fingerprint,
+        "destination": destination, "destinationFingerprint": digest, "planFingerprint": fingerprint,
         "promptVersion": _PROMPT_VERSION, "messages": messages,
         "evidencePreview": context, "plannedCalls": planned,
         "providerAvailable": _provider_available(provider),
@@ -167,7 +168,8 @@ def run_day_explanation(
             adapter = (AnthropicAdapter(max_retries=1, sdk_max_retries=0)
                        if preview["provider"] == "anthropic"
                        else OpenAIAdapter(max_retries=1, sdk_max_retries=0))
-        if adapter.name != preview["provider"]:
+        if (adapter.name != preview["provider"]
+                or provider_destination(adapter) != preview["destinationFingerprint"]):
             raise ValueError("provider changed after preview")
         reserved = store.append(tenant, kind="usage_explanation", document_id=document_id,
                                 state="reserved", payload={"day": preview["day"],

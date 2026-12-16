@@ -272,6 +272,8 @@ class _ResponseProvider:
 
     name = "fake"
 
+    destination_fingerprint = "a" * 64
+
     def __init__(self, text: str, finish_reason: str | None) -> None:
         from verdict_eval.providers import CompletionResponse
 

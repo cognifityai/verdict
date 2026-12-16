@@ -92,6 +92,7 @@ def test_scoped_run_preview_omits_internal_check_identity(tmp_path):
 
 class MockProvider:
     name = "anthropic"
+    base_url = "https://api.anthropic.com"
 
     def __init__(self, citation="[event:call]"):
         self.supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
@@ -404,6 +405,7 @@ def test_ready_scheduled_approval_is_not_blocked_by_missing_key(tmp_path, monkey
 
     class OpenAIProvider:
         name = "openai"
+        base_url = "https://api.openai.com/v1"
         supports_temperature = _IdentityOnlyProvider("openai").supports_temperature
         calls = 0
 
@@ -1371,10 +1373,14 @@ def test_destination_change_invalidates_consent_and_midcall_change_invalidates_r
     storage.replace_agent_run_bundle(bundle)
     config = _config()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://user:secret@judge-a.example/v1?key=secret")
+    with pytest.raises(ValueError, match="destination") as error:
+        preview_scoped(storage, tenant="local", config=config)
+    assert "secret" not in str(error.value)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://judge-a.example/v1")
     first = preview_scoped(storage, tenant="local", config=config)
     assert first["destination"] == "https://judge-a.example/v1"
     assert "secret" not in str(first)
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://user:secret@judge-a.example/v1?key=changed")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://judge-a.example/v1/")
     with pytest.raises(ValueError, match="no longer current"):
         execute_scoped(storage, storage_url=url, tenant="local",
                        config={**config, "planFingerprint": first["planFingerprint"]},
@@ -1565,3 +1571,21 @@ def test_worker_cycle_respects_saved_approved_evaluation_choice(tmp_path, monkey
     assert ControlStore(url).history(TENANT, "scheduled_evaluation", job["jobId"])[0]["state"] == (
         "pending" if expected_calls == 0 else "spent"
     )
+
+
+def test_scoped_approval_rejects_a_differently_bound_client(tmp_path):
+    path = tmp_path / "changed.db"
+    storage = SQLiteStorage(str(path))
+    try:
+        storage.replace_agent_run_bundle(_bundle())
+        config = _config()
+        preview = preview_scoped(storage, tenant="local", config=config)
+        provider = MockProvider()
+        provider.base_url = "https://other.invalid/v1"
+        with pytest.raises(ValueError, match="provider behavior changed"):
+            execute_scoped(storage, storage_url=f"sqlite:///{path}", tenant="local",
+                           config={**config, "planFingerprint": preview["planFingerprint"]},
+                           confirm_external_egress=True, provider=provider)
+        assert provider.calls == 0
+    finally:
+        storage.close()

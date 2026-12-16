@@ -856,3 +856,64 @@ def test_pipeline_stops_before_production_judging_when_sentinel_health_degraded(
         assert check.list_judgments_for_cluster("external-cluster") == []
     finally:
         check.close()
+
+
+def test_native_pipeline_reuses_only_the_same_destination(tmp_path, monkeypatch, capsys):
+    import json
+    import socket
+
+    from verdict.monitor_inputs import load_monitor_units
+    from verdict.monitoring import MonitorPolicy
+
+    sdk = pytest.importorskip("openai")
+    http = getattr(sdk._base_client, "httpx2", None) or sdk._base_client.httpx
+    attempts = []
+
+    def reply(request):
+        attempts.append(request.url.host)
+        verdict = "PASS" if request.url.host == "one.invalid" else "FAIL"
+        scores = {d.name: {"verdict": verdict, "reasoning": "fixture"}
+                  for d in DEFAULT_RUBRIC.dimensions}
+        return http.Response(200, json={
+            "id": "chatcmpl-fixture", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(scores)}}],
+        })
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected outbound connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected)
+    monkeypatch.setattr(socket.socket, "connect", unexpected)
+    monkeypatch.setattr(sdk, "DefaultHttpxClient", lambda **kw: http.Client(
+        transport=http.MockTransport(reply), trust_env=False, **kw))
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    path = tmp_path / "routing.db"
+    now = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    store = SQLiteStorage(str(path))
+    store.insert_trace(Trace(trace_id="tree", tenant_id="orchard", started_at=now - timedelta(hours=1),
+                             ended_at=now, finish_reason="stop", prompt_redacted="Name a fruit.",
+                             response_redacted="Plum.", cluster_id="examples"))
+    store.close()
+    args = ["--storage", f"sqlite:///{path}", "--judge-provider", "openai", "--judge-model", "m",
+            "--embedder", "deterministic", "--trust-existing-clusters", "--sampling", "uniform",
+            "--sample-rate", "1", "--as-of", now.isoformat()]
+    for base, expected in [("one.invalid/v1", 1), ("ONE.invalid:443/v1/", 0), ("two.invalid/v1", 1)]:
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://" + base)
+        assert main(args) == 0
+        assert f"Judging {expected} traces" in capsys.readouterr().out
+    assert attempts == ["one.invalid", "two.invalid"]
+    store = SQLiteStorage(str(path))
+    try:
+        rows = store.list_judgments_for_trace("tree")
+        assert len(rows) == len({row.evaluator_fingerprint for row in rows}) == 2
+        values = set()
+        for row in rows:
+            assert ".invalid" not in str(row.evaluator_config)
+            policy = MonitorPolicy("p", "orchard", evaluator_fingerprint=row.evaluator_fingerprint,
+                                   evaluator_dimensions=tuple(row.expected_dimensions))
+            [unit] = load_monitor_units(store, policy, tenant_id="orchard")
+            values.add(unit.metrics["judge.relevance.pass"])
+        assert values == {False, True}
+    finally:
+        store.close()

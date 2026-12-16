@@ -6,6 +6,18 @@ tool action before a separately approved external judge call. The default
 The optional `historical_audit` mode returns separate original and retrospective
 assessments for each selected turn, with findings and recovery evidence.
 
+## Judge destinations
+
+The generic evaluator configuration records `destination_v1`, a domain-separated
+SHA-256 digest of the pinned base. Scheme and host case, the default port and
+one final slash normalize together. A different scheme, host, nondefault port,
+path, additional slash or escaped path form yields a separate evaluator.
+A plan may also bind the precise endpoint setting, so refresh approval after
+editing it. Judge results using an earlier identity remain readable and cannot
+satisfy a new evaluator's skip check. Use a separate monitor reference for
+the new identity. Conversation scoring also binds the canonical base in its
+endpoint fingerprint. Jev retains its separate endpoint contract.
+
 ## Judgment states
 
 | State | Meaning |
