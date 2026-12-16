@@ -837,9 +837,9 @@ This is a
 historical, current-state view: correcting source data can change a later
 preview, and it does not create a prospective drift alert or semantic cluster.
 Records without a usable source end time cannot enter a dated window.
-For this workflow, `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` select custom
-judge endpoints. The consent screen identifies the configured destination
-without returning its URL. Numeric rubric bounds and thresholds must be finite
+For this workflow, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and
+`GOOGLE_GEMINI_BASE_URL` select custom judge endpoints. The conversation
+preview binds the endpoint by fingerprint. Numeric rubric bounds and thresholds must be finite
 numbers; invalid values receive a validation error before any judge call.
 Imports normalize source end times to UTC before storage. Preview rejects a
 returned row with a noncanonical end time. A direct database change can make a
@@ -1112,9 +1112,14 @@ count, bind score currentness. An unrelated non-tool event below the 64-event
 eligibility cap does not schedule a new judge call. At more than 64 total events
 the Turn is not eligible for counts-only judging. Preview and Agent Run detail
 batch the bounded event-metadata reads for each Turn page.
-When `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` is set, that provider uses its
-configured endpoint; the UI reports only that a custom endpoint is configured
-and never returns the URL. Unknown local model names remain unpriced.
+For OpenAI, Anthropic and Gemini, configure the judge with `OPENAI_BASE_URL`,
+`ANTHROPIC_BASE_URL` or `GOOGLE_GEMINI_BASE_URL`. Use a fixed HTTP(S) base.
+Keep credentials out of URLs. Redirects are disabled. The environment panel
+flags custom endpoints. Approval previews show the origin and identify custom
+paths by fingerprint. A changed destination requires a fresh preview.
+Results predating destination binding remain in history. Select the new
+evaluator and start a new reference before comparing its scores. Unknown
+local model names remain unpriced.
 Without saved tab preferences, the default selection is every evidence-complete,
 not-yet-evaluated Trace in the bounded 10,000-Trace scan; an optional numeric
 cap remains available. In the same browser tab, the evaluation unit, tool-count

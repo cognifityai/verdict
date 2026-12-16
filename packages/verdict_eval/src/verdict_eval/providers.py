@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from verdict.judge_destination import DEFAULT_ENDPOINTS, endpoint_digest, resolve_endpoint
+
 
 @dataclass
 class CompletionRequest:
@@ -118,6 +120,32 @@ class FakeProvider:
         return CompletionResponse(text=str(text), output_tokens=len(str(text)) // 4)
 
 
+def _checked_destination(actual: object, expected: str) -> str:
+    if resolve_endpoint("", str(actual)) != expected:
+        raise ValueError("judge destination changed after client construction")
+    return endpoint_digest(expected)
+
+
+class _GatewayError(RuntimeError):
+    """Keep the status used for spend accounting without copying the URL."""
+
+    def __init__(self, provider: str, status: int | None):
+        self.status_code = status
+        super().__init__(f"{provider} judge request failed" + (f" (HTTP {status})" if status else ""))
+
+
+def _native_completion(adapter, req: CompletionRequest) -> CompletionResponse:
+    # A caller may have changed the native client after approval.
+    _ = adapter.destination_fingerprint
+    try:
+        return _with_retry(adapter._complete_once, req, max_attempts=adapter._max_retries)
+    except Exception as exc:
+        if adapter._endpoint == DEFAULT_ENDPOINTS[adapter.name] + "/":
+            raise
+        # SDK errors can include a custom path even when the server never echoed it.
+        raise _GatewayError(adapter.name, _structured_http_status(exc)) from None
+
+
 class AnthropicAdapter:
     """Live Anthropic adapter. Lazy-imports the SDK.
 
@@ -130,16 +158,21 @@ class AnthropicAdapter:
     name = "anthropic"
 
     def __init__(self, api_key: str | None = None, *, max_retries: int = 4,
-                 sdk_max_retries: int | None = None) -> None:
+                 sdk_max_retries: int | None = None, base_url: str | None = None) -> None:
         import inspect
         try:
-            from anthropic import Anthropic
+            from anthropic import Anthropic, DefaultHttpxClient
         except ImportError as e:
             raise ImportError(
                 "AnthropicAdapter requires `pip install anthropic`"
             ) from e
         sdk_options = {"max_retries": sdk_max_retries} if sdk_max_retries is not None else {}
-        self._client = Anthropic(api_key=api_key, **sdk_options) if api_key else Anthropic(**sdk_options)
+        endpoint = resolve_endpoint(self.name, base_url)
+        self._client = Anthropic(
+            api_key=api_key or None, base_url=endpoint,
+            http_client=DefaultHttpxClient(follow_redirects=False), **sdk_options,
+        )
+        self._endpoint = endpoint
         self._max_retries = max_retries
         # Requests go through ``messages.stream``; the installed SDK decides
         # whether that call accepts a temperature at all.
@@ -147,8 +180,12 @@ class AnthropicAdapter:
             "temperature" in inspect.signature(self._client.messages.stream).parameters
         )
 
+    @property
+    def destination_fingerprint(self) -> str:
+        return _checked_destination(self._client.base_url, self._endpoint)
+
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def _complete_once(self, req: CompletionRequest) -> CompletionResponse:
         # Anthropic separates "system" from "messages"; combine if needed
@@ -195,17 +232,26 @@ class OpenAIAdapter:
     name = "openai"
 
     def __init__(self, api_key: str | None = None, *, max_retries: int = 4,
-                 sdk_max_retries: int | None = None) -> None:
+                 sdk_max_retries: int | None = None, base_url: str | None = None) -> None:
         try:
-            from openai import OpenAI
+            from openai import DefaultHttpxClient, OpenAI
         except ImportError as e:
             raise ImportError("OpenAIAdapter requires `pip install openai`") from e
         sdk_options = {"max_retries": sdk_max_retries} if sdk_max_retries is not None else {}
-        self._client = OpenAI(api_key=api_key, **sdk_options) if api_key else OpenAI(**sdk_options)
+        endpoint = resolve_endpoint(self.name, base_url)
+        self._client = OpenAI(
+            api_key=api_key or None, base_url=endpoint,
+            http_client=DefaultHttpxClient(follow_redirects=False), **sdk_options,
+        )
+        self._endpoint = endpoint
         self._max_retries = max_retries
 
+    @property
+    def destination_fingerprint(self) -> str:
+        return _checked_destination(self._client.base_url, self._endpoint)
+
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def temperature_supported(self, model: str) -> bool:
         """Per-model temperature support; judges record it in the evaluator identity."""
@@ -245,9 +291,8 @@ class LiteLLMAdapter:
     Model strings are LiteLLM-format: "anthropic/claude-haiku-4-5",
     "openai/gpt-4o-mini", "gemini/gemini-2.5-flash", etc.
 
-    Prefer this over the per-provider adapters above; those are kept for
-    cases where direct SDK control matters (e.g. specific Anthropic features
-    not yet in LiteLLM).
+    Suitable for direct completions. A Judge requires an adapter with a
+    fixed destination. This router cannot guarantee that binding.
     """
 
     name = "litellm"
@@ -384,7 +429,8 @@ class GoogleAdapter:
 
     name = "google"
 
-    def __init__(self, api_key: str | None = None, *, max_retries: int = 4) -> None:
+    def __init__(self, api_key: str | None = None, *, max_retries: int = 4,
+                 base_url: str | None = None) -> None:
         try:
             from google import genai
         except ImportError as e:
@@ -398,11 +444,21 @@ class GoogleAdapter:
                 "GoogleAdapter requires an API key via constructor arg or "
                 "GOOGLE_API_KEY / GEMINI_API_KEY env var."
             )
-        self._client = genai.Client(api_key=key)
+        endpoint = resolve_endpoint(self.name, base_url)
+        if "client_args" not in genai.types.HttpOptions.model_fields:
+            raise ValueError("Google judge destination requires an SDK with HTTP redirect controls")
+        self._client = genai.Client(api_key=key, vertexai=False, http_options={
+            "base_url": endpoint, "client_args": {"follow_redirects": False},
+        })
+        self._endpoint = endpoint
         self._max_retries = max_retries
 
+    @property
+    def destination_fingerprint(self) -> str:
+        return _checked_destination(self._client._api_client._http_options.base_url, self._endpoint)
+
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def _complete_once(self, req: CompletionRequest) -> CompletionResponse:
         # Gemini's API separates system instruction from messages

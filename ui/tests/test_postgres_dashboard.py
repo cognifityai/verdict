@@ -347,6 +347,7 @@ def test_live_postgres_saved_setup_draft_reopens_for_exact_tenant_and_evidence()
 
             class SyntheticProvider:
                 name = "anthropic"
+                base_url = "https://api.anthropic.com"
                 calls = 0
 
                 def complete(self, _request):
@@ -1071,6 +1072,7 @@ def _postgres_scoped_worker(scoped_dsn, approved, start, calls, outcomes):
 
     class SlowProvider:
         name = "anthropic"
+        base_url = "https://api.anthropic.com"
         supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
 
         def complete(self, request):
@@ -1105,6 +1107,7 @@ def _postgres_waiting_scheduled_worker(scoped_dsn, signal, calls, outcomes):
 
     class CountingProvider:
         name = "anthropic"
+        base_url = "https://api.anthropic.com"
         supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
 
         def complete(self, request):
@@ -1536,6 +1539,7 @@ def test_live_postgres_adjacent_turn_review_uses_tenant_scoped_storage(partial_s
             preview_scoped(storage, tenant="other", config=config)
         class SyntheticProvider:
             name = "anthropic"
+            base_url = "https://api.anthropic.com"
             supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
 
             def complete(self, request):

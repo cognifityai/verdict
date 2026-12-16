@@ -38,6 +38,7 @@ class Judge:
     """Fails the correction question only when the next message corrects."""
 
     name = "openai"
+    base_url = "https://api.openai.com/v1"
 
     def __init__(self):
         identity = _IdentityOnlyProvider("openai")

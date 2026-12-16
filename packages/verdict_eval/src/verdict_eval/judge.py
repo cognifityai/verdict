@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from verdict.client import workload_context
+from verdict.judge_destination import provider_destination
 from verdict.metrics import verdict_label
 from verdict.schema import DimensionScore, Judgment, Verdict
 
@@ -27,7 +28,7 @@ from verdict_eval.judge_output import (
     dimension_fields,
     is_truncated,
 )
-from verdict_eval.providers import CompletionRequest, LLMProvider
+from verdict_eval.providers import CompletionRequest, FakeProvider, LLMProvider
 
 
 @dataclass(frozen=True)
@@ -255,6 +256,12 @@ class Judge:
                               dimensions=dims)
         return self.rubric
 
+    def _destination(self) -> str | None:
+        if (isinstance(self.provider, FakeProvider) and not hasattr(self.provider, "base_url")
+                and not hasattr(self.provider, "destination_fingerprint")):
+            return None  # The built-in offline fixture has no transport.
+        return provider_destination(self.provider)
+
     def evaluator_identity(self, context: str | None = None) -> dict:
         """Return the complete behavior-relevant identity for one evaluation."""
         self._validate_tool_evidence_configuration()
@@ -273,6 +280,9 @@ class Judge:
             # a different decoder is a different evaluator.
             "output_contract": judge_output.OUTPUT_CONTRACT_VERSION,
         }
+        destination = self._destination()
+        if destination is not None:
+            config["destination_v1"] = destination
         if self.tool_evidence_mode is not None:
             config["tool_evidence_mode"] = self.tool_evidence_mode
             config["tool_evidence_template"] = self.tool_evidence_template
@@ -332,6 +342,7 @@ class Judge:
     ) -> list[DimensionScore]:
         """Score evidence without assigning it to any particular analysis unit."""
         self._validate_tool_evidence_configuration()
+        self._destination()
         if (self.tool_evidence_mode is None) != (tool_evidence is None):
             raise ValueError("tool evidence does not match evaluator mode")
         if (self.next_message_mode is None) != (next_message is None):

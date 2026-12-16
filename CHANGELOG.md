@@ -8,6 +8,11 @@ the product is refined.
 
 ### Changed
 
+- Judge identities now include their destination. Rebuild evaluator references
+  when adopting the new identity. Custom judge providers must declare a fixed
+  base or destination fingerprint. Native clients reject ambiguous endpoints
+  and do not follow redirects.
+
 - Following a recorded event link reveals its evidence in the historical
   prefix. Evaluator Lab opens judged calls for the selected evaluator without
   requiring a reload.

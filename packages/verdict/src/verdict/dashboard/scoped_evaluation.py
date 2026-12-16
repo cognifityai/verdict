@@ -589,7 +589,7 @@ def _plan(storage, tenant: str, config: dict[str, Any],
     audit_identity = None
     if audit:
         audit_identity = [historical_audit.VERSION, historical_audit.PROMPT_FINGERPRINT, policy]
-    destination, destination_binding = _destination(provider, identity)
+    destination, destination_binding, _ = _destination(provider, identity)
     identity_fp = hashlib.sha256(_canonical([
         _PROMPT_VERSION, config["scope"], identity["evaluator_fingerprint"], destination_binding, audit_identity,
     ])).hexdigest()
@@ -615,6 +615,7 @@ def _plan(storage, tenant: str, config: dict[str, Any],
         "scope": config["scope"], "provider": provider, "model": model,
         "rubric": _rubric_summary(rubric, identity), "evaluatorFingerprint": identity_fp,
         "promptVersion": _PROMPT_VERSION, "planFingerprint": fingerprint,
+        "baseEvaluatorFingerprint": identity["evaluator_fingerprint"],
         "plannedCalls": 1 if eligible else 0, "coverage": evidence["coverage"],
         "unavailableReason": reason, "evaluationMode": mode,
         "suitability": evidence["suitability"], "requestedOutputTokens": max_output,
@@ -742,9 +743,7 @@ def _execute_scoped_locked(storage, *, storage_url: str, tenant: str,
     judge = _judge(provider or _provider(provider_name), preview["model"], rubric,
                    preview["requestedOutputTokens"], skip_context_dependent_when_missing=False)
     base_identity = judge.evaluator_identity(None)
-    expected = _judge(_IdentityOnlyProvider(provider_name), preview["model"], rubric,
-                      preview["requestedOutputTokens"], skip_context_dependent_when_missing=False).evaluator_identity(None)
-    if base_identity["evaluator_fingerprint"] != expected["evaluator_fingerprint"]:
+    if base_identity["evaluator_fingerprint"] != preview["baseEvaluatorFingerprint"]:
         raise ValueError("judge provider behavior changed after preview")
     evidence = preview["evidencePreview"]
     audit_result = {}
@@ -1010,9 +1009,7 @@ def run_scheduled_once(storage_url: str, *, tenant: str, provider=None) -> dict[
                 return {"jobId": job_id, "status": "waiting_provider"}
             try:
                 actual = _judge(adapter, preview["model"], rubric, config["maxOutputTokens"], skip_context_dependent_when_missing=False)
-                expected = _judge(_IdentityOnlyProvider(preview["provider"]),
-                                  preview["model"], rubric, config["maxOutputTokens"], skip_context_dependent_when_missing=False)
-                if actual.evaluator_identity(None)["evaluator_fingerprint"] != expected.evaluator_identity(None)["evaluator_fingerprint"]:
+                if actual.evaluator_identity(None)["evaluator_fingerprint"] != preview["baseEvaluatorFingerprint"]:
                     raise ValueError("judge provider behavior changed after preview")
             except Exception as exc:
                 return cancel_before_egress("preflight_failed", type(exc).__name__)

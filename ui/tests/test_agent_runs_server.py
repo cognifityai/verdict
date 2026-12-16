@@ -1003,6 +1003,7 @@ def test_identical_scoped_execution_replays_stored_result_without_provider_call(
 
     class CountingProvider:
         name = "anthropic"
+        base_url = "https://api.anthropic.com"
         supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
 
         def __init__(self):

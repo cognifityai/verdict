@@ -69,6 +69,7 @@ def test_evaluator_environment_reports_openai_compatible_endpoint_without_value(
 
 class CountingProvider:
     name = "anthropic"
+    base_url = "https://api.anthropic.com"
 
     def __init__(self):
         self.supports_temperature = _IdentityOnlyProvider("anthropic").supports_temperature
@@ -522,6 +523,10 @@ def test_selected_approval_rejects_changed_destination_before_provider_call(
               "model": "gpt-4o-mini" if judge_provider == "openai" else "claude-haiku-4-5"}
     env_name = "OPENAI_BASE_URL" if judge_provider == "openai" else "ANTHROPIC_BASE_URL"
     monkeypatch.setenv(env_name, "https://user:secret@first.example/v1?token=hidden")
+    with pytest.raises(ValueError, match="destination") as error:
+        preview_evaluation(storage, tenant_id="local", config=config)
+    assert "secret" not in str(error.value)
+    monkeypatch.setenv(env_name, "https://first.example/v1")
     preview = preview_evaluation(storage, tenant_id="local", config=config)
     approved = {**config, "planFingerprint": preview["planFingerprint"]}
     approved["plannedTurns" if unit == "agent_turn" else "plannedTraces"] = (
