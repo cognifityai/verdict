@@ -522,6 +522,43 @@ def test_continuous_worker_survives_cycle_error_and_preserves_cooldown(
     assert poll_cycle(url)["status"] == "waiting"
 
 
+def test_worker_startup_does_not_repeat_a_successful_heartbeat_during_first_poll(
+    tmp_path, monkeypatch,
+):
+    import threading
+    from types import SimpleNamespace
+
+    import verdict.service as service
+
+    waiting = threading.Event()
+    writes = []
+    original = WorkerHeartbeat.touch
+
+    class Interval(threading.Event):
+        def wait(self, timeout=None):
+            if timeout:
+                waiting.set()
+            return super().wait(timeout)
+
+    def touch(self, tenant, worker_id):
+        original(self, tenant, worker_id)
+        writes.append(worker_id)
+
+    # Observe the first timed wait without sleeping through a heartbeat interval.
+    monkeypatch.setattr(service, "threading", SimpleNamespace(
+        Event=Interval, Thread=threading.Thread,
+    ))
+    monkeypatch.setattr(WorkerHeartbeat, "touch", touch)
+    url = f"sqlite:///{tmp_path / 'startup.db'}"
+    ControlStore(url).append(TENANT, kind="schedule", document_id="daily", state="active",
+                             payload={"intervalHours": 24, "analyzeOnly": True},
+                             expected_revision=None)
+    with service.worker_presence(url):
+        assert waiting.wait(5)
+        assert len(writes) == 1
+        assert service.poll_cycle(url)["analysis"]["status"] == "completed"
+
+
 def test_worker_presence_survives_initial_heartbeat_failure(monkeypatch, tmp_path) -> None:
     import verdict.service as service
 

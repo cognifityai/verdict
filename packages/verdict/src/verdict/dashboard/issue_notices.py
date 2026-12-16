@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from verdict.analysis import recorded_event_issue
 from verdict.dashboard.control_plane import ControlStore
+from verdict.dashboard.query import has_table, read_connection
 from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.storage.sqlite import sqlite_path
 
@@ -177,7 +178,7 @@ class IssueNotices:
                    for item in (notice, *notice.get("rechecks", []))
                    if item.get("eventId") is not None]
         ids = sorted({str(item["eventId"]) for item in targets})
-        if not ids:
+        if not ids or not has_table(connection, "local_recent_event_facts"):
             return
         slot = "%s" if self.postgres else "?"
         rows = connection.execute(
@@ -202,7 +203,6 @@ class IssueNotices:
         """Idempotently scan every post-activation event, including late imports."""
         if not 1 <= page_size <= 1000:
             raise ValueError("issue scan page size must be 1-1000")
-        # Ensures the additive control table exists for an empty/legacy store.
         current = ControlStore(self.storage_url).list_current(tenant)
         if not any(item["kind"] == "schedule" and item["documentId"] == "daily"
                    and item["state"] == "active" for item in current):
@@ -317,82 +317,83 @@ class IssueNotices:
                         " AND state<>'open'" if state == "reviewed" else "")
         notice_clause = f" AND notice_id={placeholder}" if notice_id is not None else ""
         scope_params = (tenant, notice_id) if notice_id is not None else (tenant,)
-        with closing(self._connect()) as connection:
-            with connection:
-                self._prepare(connection)
-                rows = connection.execute(
-                    "SELECT * FROM ("
-                    "SELECT notice_id,run_id,event_id,check_code,event_at,"
-                    "created_at,updated_at,state,'event' AS evidence_kind "
-                    "FROM agent_issue_notices "
-                    f"WHERE tenant_id={placeholder}" + notice_clause + state_clause + " UNION ALL "
-                    "SELECT notice_id,run_id,NULL AS event_id,check_code,event_at,"
-                    "created_at,updated_at,state,'run' AS evidence_kind "
-                    "FROM agent_run_issue_notices "
-                    f"WHERE tenant_id={placeholder}" + notice_clause + state_clause + ") notices "
-                    "ORDER BY created_at DESC,notice_id DESC "
-                    f"LIMIT {placeholder} OFFSET {placeholder}",
-                    (*scope_params, *scope_params, limit, offset),
-                ).fetchall()
-                notices = [self._row(row) for row in rows]
-                if not notices:
-                    return notices
-                ids = [item["noticeId"] for item in notices
-                       if item["evidenceKind"] == "event"]
-                for item in notices:
-                    item["rechecks"] = []
-                if not ids:
-                    self._add_recent_references(connection, tenant, notices)
-                    return notices
-                slots = ",".join([placeholder] * len(ids))
-                rechecks = connection.execute(
-                    "SELECT a.notice_id,a.recheck_run_id,a.recheck_event_id,"
-                    "a.event_at,a.created_at,n.run_id AS failed_run_id,"
-                    "n.event_id AS failed_event_id,n.check_code,"
-                    "f.occurred_at AS failed_at,f.event_type AS failed_type,"
-                    "f.status AS failed_status,f.attributes_json AS failed_attributes,"
-                    "r.occurred_at AS recorded_at,r.event_type AS recheck_type,"
-                    "r.status AS recheck_status,r.attributes_json AS recheck_attributes "
-                    "FROM agent_issue_rechecks a "
-                    "JOIN agent_issue_notices n ON n.tenant_id=a.tenant_id "
-                    "AND n.notice_id=a.notice_id "
-                    f"LEFT JOIN {EVENT_EVIDENCE_SQL} f ON f.tenant_id=n.tenant_id "
-                    "AND f.run_id=n.run_id AND f.event_id=n.event_id "
-                    f"LEFT JOIN {EVENT_EVIDENCE_SQL} r ON r.tenant_id=a.tenant_id "
-                    "AND r.run_id=a.recheck_run_id AND r.event_id=a.recheck_event_id "
-                    f"WHERE a.tenant_id={placeholder} AND a.notice_id IN ({slots}) "
-                    "ORDER BY a.created_at DESC,a.recheck_event_id DESC",
-                    (tenant, *ids),
-                ).fetchall()
-                by_id = {item["noticeId"]: item for item in notices}
-                for row in rechecks:
-                    if row["failed_at"] is None or row["recorded_at"] is None:
-                        continue
-                    if (row["failed_type"] != row["recheck_type"]
-                            or recorded_event_issue(row["failed_type"],
-                                                       row["failed_status"],
-                                                       _attributes(row["failed_attributes"]))
-                            != row["check_code"]
-                            or not _positive_recheck(row["recheck_type"],
-                                                     row["recheck_status"],
-                                                     _attributes(row["recheck_attributes"]))):
-                        continue
-                    try:
-                        if _instant(row["recorded_at"]) <= _instant(row["failed_at"]):
-                            continue
-                    except ValueError:
-                        continue
-                    by_id[row["notice_id"]]["rechecks"].append({
-                        "runId": row["recheck_run_id"],
-                        "eventId": row["recheck_event_id"],
-                        "eventAt": self._row_time(row["event_at"]),
-                        "sameCheckId": _same_recorded_check(
-                            row["failed_type"],
-                            _attributes(row["failed_attributes"]),
-                            _attributes(row["recheck_attributes"])),
-                    })
+        with read_connection(self.storage_url) as connection:
+            selections = []
+            for table, event_id, kind in (("agent_issue_notices", "event_id", "event"),
+                                          ("agent_run_issue_notices", "NULL", "run")):
+                if has_table(connection, table):
+                    selections.append(
+                        f"SELECT notice_id,run_id,{event_id} AS event_id,check_code,event_at,"
+                        f"created_at,updated_at,state,'{kind}' AS evidence_kind FROM {table} "
+                        f"WHERE tenant_id={placeholder}" + notice_clause + state_clause
+                    )
+            if not selections:
+                return []
+            rows = connection.execute(
+                "SELECT * FROM (" + " UNION ALL ".join(selections) + ") notices "
+                "ORDER BY created_at DESC,notice_id DESC "
+                f"LIMIT {placeholder} OFFSET {placeholder}",
+                (*scope_params * len(selections), limit, offset),
+            ).fetchall()
+            notices = [self._row(row) for row in rows]
+            if not notices:
+                return notices
+            ids = [item["noticeId"] for item in notices
+                   if item["evidenceKind"] == "event"]
+            for item in notices:
+                item["rechecks"] = []
+            if not ids or not has_table(connection, "agent_issue_rechecks"):
                 self._add_recent_references(connection, tenant, notices)
                 return notices
+            slots = ",".join([placeholder] * len(ids))
+            rechecks = connection.execute(
+                "SELECT a.notice_id,a.recheck_run_id,a.recheck_event_id,"
+                "a.event_at,a.created_at,n.run_id AS failed_run_id,"
+                "n.event_id AS failed_event_id,n.check_code,"
+                "f.occurred_at AS failed_at,f.event_type AS failed_type,"
+                "f.status AS failed_status,f.attributes_json AS failed_attributes,"
+                "r.occurred_at AS recorded_at,r.event_type AS recheck_type,"
+                "r.status AS recheck_status,r.attributes_json AS recheck_attributes "
+                "FROM agent_issue_rechecks a "
+                "JOIN agent_issue_notices n ON n.tenant_id=a.tenant_id "
+                "AND n.notice_id=a.notice_id "
+                f"LEFT JOIN {EVENT_EVIDENCE_SQL} f ON f.tenant_id=n.tenant_id "
+                "AND f.run_id=n.run_id AND f.event_id=n.event_id "
+                f"LEFT JOIN {EVENT_EVIDENCE_SQL} r ON r.tenant_id=a.tenant_id "
+                "AND r.run_id=a.recheck_run_id AND r.event_id=a.recheck_event_id "
+                f"WHERE a.tenant_id={placeholder} AND a.notice_id IN ({slots}) "
+                "ORDER BY a.created_at DESC,a.recheck_event_id DESC",
+                (tenant, *ids),
+            ).fetchall()
+            by_id = {item["noticeId"]: item for item in notices}
+            for row in rechecks:
+                if row["failed_at"] is None or row["recorded_at"] is None:
+                    continue
+                if (row["failed_type"] != row["recheck_type"]
+                        or recorded_event_issue(row["failed_type"],
+                                                   row["failed_status"],
+                                                   _attributes(row["failed_attributes"]))
+                        != row["check_code"]
+                        or not _positive_recheck(row["recheck_type"],
+                                                 row["recheck_status"],
+                                                 _attributes(row["recheck_attributes"]))):
+                    continue
+                try:
+                    if _instant(row["recorded_at"]) <= _instant(row["failed_at"]):
+                        continue
+                except ValueError:
+                    continue
+                by_id[row["notice_id"]]["rechecks"].append({
+                    "runId": row["recheck_run_id"],
+                    "eventId": row["recheck_event_id"],
+                    "eventAt": self._row_time(row["event_at"]),
+                    "sameCheckId": _same_recorded_check(
+                        row["failed_type"],
+                        _attributes(row["failed_attributes"]),
+                        _attributes(row["recheck_attributes"])),
+                })
+            self._add_recent_references(connection, tenant, notices)
+            return notices
 
     def get(self, tenant: str, notice_id: str) -> dict[str, object] | None:
         page = self.list(tenant, limit=1, notice_id=notice_id)
@@ -415,74 +416,74 @@ class IssueNotices:
             f"CASE WHEN {attribute_bytes}<={MAX_CANDIDATE_ATTRIBUTE_BYTES} "
             "THEN attributes_json ELSE NULL END AS attributes_json"
         )
-        with closing(self._connect()) as connection:
-            with connection:
-                self._prepare(connection)
-                notice = connection.execute(
-                    "SELECT run_id,event_id,check_code FROM agent_issue_notices "
-                    f"WHERE tenant_id={slot} AND notice_id={slot}",
-                    (tenant, notice_id),
-                ).fetchone()
-                if notice is None:
-                    raise ValueError("candidate evidence unavailable")
-                failed = connection.execute(
-                    f"SELECT occurred_at,event_type,status,{bounded_attributes} "
-                    f"FROM {EVENT_EVIDENCE_SQL} evidence WHERE tenant_id={slot} AND run_id={slot} "
-                    f"AND event_id={slot}",
-                    (tenant, notice["run_id"], notice["event_id"]),
-                ).fetchone()
-                if failed is None:
-                    raise ValueError("candidate evidence unavailable")
-                if failed["attributes_json"] is None:
-                    return {"searchable": False, "scanned": 0, "partial": True,
-                            "candidates": []}
-                failed_attributes = _attributes(failed["attributes_json"])
-                event_type = failed["event_type"]
-                searchable = (event_type in {"command", "test_result"}
-                              and recorded_event_issue(event_type, failed["status"],
-                                                       failed_attributes) == notice["check_code"]
-                              and _same_recorded_check(event_type, failed_attributes,
-                                                       failed_attributes))
-                if not searchable:
-                    return {"searchable": False, "scanned": 0, "partial": False,
-                            "candidates": []}
-                # The tenant/time index bounds *raw* rows before JSON parsing
-                # or check-ID filtering. Further matches may remain outside this scan.
-                rows = connection.execute(
-                    f"SELECT run_id,event_id,occurred_at,event_type,status,{bounded_attributes} "
-                    f"FROM {EVENT_EVIDENCE_SQL} evidence WHERE tenant_id={slot} AND occurred_at>{slot} "
-                    "ORDER BY occurred_at,run_id,event_id "
-                    f"LIMIT {slot}",
-                    (tenant, failed["occurred_at"], MAX_CANDIDATE_SCAN_ROWS + 1),
-                ).fetchall()
-                scanned = rows[:MAX_CANDIDATE_SCAN_ROWS]
-                candidates = []
-                oversized = False
-                for row in scanned:
-                    if row["attributes_json"] is None:
-                        oversized = True
-                        continue
-                    attributes = _attributes(row["attributes_json"])
-                    if (row["event_type"] != event_type
-                            or not _positive_recheck(event_type, row["status"],
-                                                     attributes)
-                            or not _same_recorded_check(event_type, failed_attributes,
-                                                        attributes)):
-                        continue
-                    candidates.append({
-                        "runId": row["run_id"], "eventId": row["event_id"],
-                        "eventAt": self._row_time(row["occurred_at"]),
-                    })
-                candidate_limit_hit = len(candidates) > MAX_RECHECK_CANDIDATES
-                candidates = candidates[:MAX_RECHECK_CANDIDATES]
-                self._add_recent_references(connection, tenant, candidates)
-                return {
-                    "searchable": True,
-                    "scanned": len(scanned),
-                    "partial": oversized or len(rows) > MAX_CANDIDATE_SCAN_ROWS
-                               or candidate_limit_hit,
-                    "candidates": candidates,
-                }
+        with read_connection(self.storage_url) as connection:
+            if not has_table(connection, "agent_issue_notices"):
+                raise ValueError("candidate evidence unavailable")
+            notice = connection.execute(
+                "SELECT run_id,event_id,check_code FROM agent_issue_notices "
+                f"WHERE tenant_id={slot} AND notice_id={slot}",
+                (tenant, notice_id),
+            ).fetchone()
+            if notice is None:
+                raise ValueError("candidate evidence unavailable")
+            failed = connection.execute(
+                f"SELECT occurred_at,event_type,status,{bounded_attributes} "
+                f"FROM {EVENT_EVIDENCE_SQL} evidence WHERE tenant_id={slot} AND run_id={slot} "
+                f"AND event_id={slot}",
+                (tenant, notice["run_id"], notice["event_id"]),
+            ).fetchone()
+            if failed is None:
+                raise ValueError("candidate evidence unavailable")
+            if failed["attributes_json"] is None:
+                return {"searchable": False, "scanned": 0, "partial": True,
+                        "candidates": []}
+            failed_attributes = _attributes(failed["attributes_json"])
+            event_type = failed["event_type"]
+            searchable = (event_type in {"command", "test_result"}
+                          and recorded_event_issue(event_type, failed["status"],
+                                                   failed_attributes) == notice["check_code"]
+                          and _same_recorded_check(event_type, failed_attributes,
+                                                   failed_attributes))
+            if not searchable:
+                return {"searchable": False, "scanned": 0, "partial": False,
+                        "candidates": []}
+            # The tenant/time index bounds *raw* rows before JSON parsing
+            # or check-ID filtering. Further matches may remain outside this scan.
+            rows = connection.execute(
+                f"SELECT run_id,event_id,occurred_at,event_type,status,{bounded_attributes} "
+                f"FROM {EVENT_EVIDENCE_SQL} evidence WHERE tenant_id={slot} AND occurred_at>{slot} "
+                "ORDER BY occurred_at,run_id,event_id "
+                f"LIMIT {slot}",
+                (tenant, failed["occurred_at"], MAX_CANDIDATE_SCAN_ROWS + 1),
+            ).fetchall()
+            scanned = rows[:MAX_CANDIDATE_SCAN_ROWS]
+            candidates = []
+            oversized = False
+            for row in scanned:
+                if row["attributes_json"] is None:
+                    oversized = True
+                    continue
+                attributes = _attributes(row["attributes_json"])
+                if (row["event_type"] != event_type
+                        or not _positive_recheck(event_type, row["status"],
+                                                 attributes)
+                        or not _same_recorded_check(event_type, failed_attributes,
+                                                    attributes)):
+                    continue
+                candidates.append({
+                    "runId": row["run_id"], "eventId": row["event_id"],
+                    "eventAt": self._row_time(row["occurred_at"]),
+                })
+            candidate_limit_hit = len(candidates) > MAX_RECHECK_CANDIDATES
+            candidates = candidates[:MAX_RECHECK_CANDIDATES]
+            self._add_recent_references(connection, tenant, candidates)
+            return {
+                "searchable": True,
+                "scanned": len(scanned),
+                "partial": oversized or len(rows) > MAX_CANDIDATE_SCAN_ROWS
+                           or candidate_limit_hit,
+                "candidates": candidates,
+            }
 
     def attach_recheck(self, tenant: str, notice_id: str, run_id: str,
                        event_id: str) -> dict[str, str]:
@@ -594,15 +595,13 @@ class IssueNotices:
 
     def count_open(self, tenant: str) -> int:
         placeholder = "%s" if self.postgres else "?"
-        with closing(self._connect()) as connection:
-            with connection:
-                self._prepare(connection)
-                counts = [connection.execute(
-                    f"SELECT COUNT(*) AS count FROM {table} "
-                    f"WHERE tenant_id={placeholder} AND state='open'", (tenant,),
-                ).fetchone()["count"] for table in
-                    ("agent_issue_notices", "agent_run_issue_notices")]
-                return sum(int(count) for count in counts)
+        with read_connection(self.storage_url) as connection:
+            counts = [connection.execute(
+                f"SELECT COUNT(*) AS count FROM {table} "
+                f"WHERE tenant_id={placeholder} AND state='open'", (tenant,),
+            ).fetchone()["count"] for table in
+                ("agent_issue_notices", "agent_run_issue_notices") if has_table(connection, table)]
+            return sum(int(count) for count in counts)
 
     def transition(self, tenant: str, notice_id: str, state: str) -> bool:
         if state not in {"acknowledged", "dismissed"} or len(notice_id) != 64 or any(

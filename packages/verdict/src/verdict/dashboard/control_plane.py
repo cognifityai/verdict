@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from verdict.dashboard.query import has_table, read_connection
 from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.storage.sqlite import sqlite_path
 
@@ -202,8 +203,9 @@ class ControlStore:
 
     def list_current(self, tenant: str) -> list[dict[str, object]]:
         placeholder = "%s" if self.postgres else "?"
-        with self._connect() as connection:
-            connection.execute(self._schema(self.postgres))
+        with read_connection(self.storage) as connection:
+            if not has_table(connection, "product_control_documents"):
+                return []
             rows = connection.execute(
                 "SELECT d.* FROM product_control_documents d JOIN ("
                 "SELECT tenant_id,kind,document_id,MAX(revision) AS revision "
@@ -214,22 +216,21 @@ class ControlStore:
                 "ORDER BY d.kind,d.document_id",
                 (tenant,),
             ).fetchall()
-            connection.commit()
         return [self._row(row) for row in rows]
 
     def history(self, tenant: str, kind: str, document_id: str) -> list[dict[str, object]]:
         if kind not in KINDS or _IDENTITY.fullmatch(document_id) is None:
             raise ValueError("invalid control identity")
         placeholder = "%s" if self.postgres else "?"
-        with self._connect() as connection:
-            connection.execute(self._schema(self.postgres))
+        with read_connection(self.storage) as connection:
+            if not has_table(connection, "product_control_documents"):
+                return []
             rows = connection.execute(
                 "SELECT * FROM product_control_documents WHERE tenant_id=" + placeholder +
                 " AND kind=" + placeholder + " AND document_id=" + placeholder +
                 " ORDER BY revision DESC LIMIT 100",
                 (tenant, kind, document_id),
             ).fetchall()
-            connection.commit()
         return [self._row(row) for row in rows]
 
     def append(
@@ -251,6 +252,10 @@ class ControlStore:
             raise ValueError("invalid expected revision")
         placeholder = "%s" if self.postgres else "?"
         with self._connect() as connection:
+            if self.postgres and not has_table(connection, "product_control_documents"):
+                # The first two writers can race now that a read never creates the table.
+                connection.execute("SELECT pg_advisory_xact_lock(hashtextextended("
+                                   "current_schema() || ':product_control_documents', 0))")
             connection.execute(self._schema(self.postgres))
             if self.postgres:
                 connection.execute("LOCK TABLE product_control_documents IN SHARE ROW EXCLUSIVE MODE")
