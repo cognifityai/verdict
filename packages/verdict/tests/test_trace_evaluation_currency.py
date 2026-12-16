@@ -49,6 +49,7 @@ CONFIG = {"provider": "openai", "model": "gpt-4o-mini", "maxCalls": "all",
 
 class Provider:
     name = "openai"
+    base_url = "https://api.openai.com/v1"
 
     def __init__(self, during_call=lambda: None):
         self.calls = 0

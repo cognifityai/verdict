@@ -15,6 +15,12 @@ from verdict.conversation_assessments import (
     validate_rubric,
 )
 from verdict.conversations import _json, validate_conversation
+from verdict.judge_destination import (
+    ENDPOINT_ENV,
+    endpoint_digest,
+    provider_destination,
+    resolve_endpoint,
+)
 from verdict.pricing import compute_exact_list_price_usd
 
 from verdict_eval import judge_output
@@ -31,7 +37,6 @@ from verdict_eval.providers import CompletionRequest, output_token_ceiling
 # prompt template text. Any of the three changing makes a new evaluator.
 PROMPT_VERSION = "conversation_rubric_v2"
 _PROVIDERS = {"openai", "anthropic", "google"}
-_ENDPOINT_ENV = {"openai": "OPENAI_BASE_URL", "anthropic": "ANTHROPIC_BASE_URL"}
 
 
 def _digest(value: object) -> str:
@@ -56,7 +61,7 @@ def _config(config: dict) -> tuple[dict, dict, int, int, str | None]:
     output_tokens = config.get("maxOutputTokens", 4096)
     if type(output_tokens) is not int or not 256 <= output_tokens <= 32_768:
         raise ValueError("invalid judge output token budget")
-    endpoint = os.environ.get(_ENDPOINT_ENV.get(provider, ""), "default")
+    endpoint = resolve_endpoint(provider)
     identity = {
         "provider": provider,
         "model": model,
@@ -65,7 +70,7 @@ def _config(config: dict) -> tuple[dict, dict, int, int, str | None]:
             f"{PROMPT_VERSION}/{judge_output.OUTPUT_CONTRACT_VERSION}/{PROMPT_FINGERPRINT}"
         ),
         "max_output_tokens": output_tokens,
-        "endpoint_fingerprint": _digest(endpoint),
+        "endpoint_fingerprint": endpoint_digest(endpoint),
         "source": "judge",
     }
     return rubric, identity, maximum, scan_limit, config.get("after")
@@ -110,7 +115,7 @@ def preview_evaluation(storage, *, tenant_id: str, config: dict) -> dict:
                 input_bound += sum(len(message["content"].encode("utf-8"))
                                    for message in _messages(row, rubric, target)) + 1_024
     output_bound = output_token_ceiling(identity["max_output_tokens"], identity["model"]) * len(planned)
-    custom_endpoint = os.environ.get(_ENDPOINT_ENV.get(identity["provider"], "")) is not None
+    custom_endpoint = os.environ.get(ENDPOINT_ENV.get(identity["provider"], "")) is not None
     return {
         "unit": "conversation",
         "target": rubric["target"],
@@ -296,7 +301,8 @@ def execute_evaluation(
         provider = {"openai": OpenAIAdapter, "anthropic": AnthropicAdapter, "google": GoogleAdapter}[
             preview["evaluator"]["provider"]
         ]()
-    if provider.name != preview["evaluator"]["provider"]:
+    if (provider.name != preview["evaluator"]["provider"]
+            or provider_destination(provider) != preview["evaluator"]["endpoint_fingerprint"]):
         raise ValueError("judge provider changed after preview")
     completed = errors = stale = 0
     for item in preview["plannedTargets"]:

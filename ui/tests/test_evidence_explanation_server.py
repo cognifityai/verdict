@@ -58,6 +58,7 @@ def _store(path, *, tenant="local"):
 
 class Provider:
     name = "anthropic"
+    base_url = "https://api.anthropic.com"
 
     def __init__(self):
         self.calls = 0
@@ -282,6 +283,7 @@ def test_explanation_drops_embedded_unicode_escape_from_historical_trace(tmp_pat
 def test_explanation_result_redacts_encoded_provider_key_and_keeps_context(tmp_path):
     class EscapedReply:
         name = "anthropic"
+        base_url = "https://api.anthropic.com"
 
         def complete(self, _request):
             return CompletionResponse(
@@ -559,6 +561,7 @@ def test_custom_endpoint_has_no_selected_explanation_list_price(tmp_path, monkey
 def test_provider_failure_has_safe_actionable_result_and_remains_one_attempt(tmp_path):
     class RejectedProvider:
         name = "anthropic"
+        base_url = "https://api.anthropic.com"
         calls = 0
 
         def complete(self, _request):
