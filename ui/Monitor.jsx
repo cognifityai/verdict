@@ -281,12 +281,13 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
     (identity) => identity.fingerprint === policy?.evaluator_fingerprint,
   );
   const openEvidenceTrace = evidenceTraceOpener(onOpenTrace, evaluators, policy);
+  const frozen = response.state === "requires_rebootstrap";
   const collecting = manifest.prospective_open === true;
   const pendingEvaluations = manifest.pending_evaluator_units?.length || 0;
   const target = policy?.prospective_target || fallbackTarget;
   const awaitingEvaluator = collecting
     && manifest.current_unit_ids.length >= target && pendingEvaluations > 0;
-  const label = response.state === "requires_rebootstrap" ? "Re-bootstrap required"
+  const label = frozen ? "Re-bootstrap required"
     : awaitingEvaluator ? `Awaiting ${pendingEvaluations} evaluator results`
       : collecting ? `Collecting ${manifest.current_unit_ids.length}/${target}`
       : comparison.status === "insufficient" ? "Insufficient evidence"
@@ -295,12 +296,12 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
   const affectedGroups = new Set(alertMetrics.map((metric) => metric.group_id || "all-traffic"));
   return <section className="border p-5" style={box}>
     <div className="flex flex-wrap gap-3 items-center justify-between">
-      <div><div className="text-xs font-mono" style={{ color: candidate ? "#f2b84b" : "#4ee1aa" }}>DRIFT ANALYSIS · {candidate ? "EXPLORATORY HISTORICAL COMPARISON" : "ACTIVE PROSPECTIVE MONITOR"}</div><div className="font-semibold mt-1">{alertMetrics.length > 0 ? `${alertMetrics.length} drift signal${alertMetrics.length === 1 ? "" : "s"} across ${affectedGroups.size} affected segment${affectedGroups.size === 1 ? "" : "s"}` : label}</div></div>
+      <div><div className="text-xs font-mono" style={{ color: candidate ? "#f2b84b" : "#4ee1aa" }}>DRIFT ANALYSIS · {candidate ? "EXPLORATORY HISTORICAL COMPARISON" : frozen ? "SAVED PROSPECTIVE MONITOR" : "ACTIVE PROSPECTIVE MONITOR"}</div><div className="font-semibold mt-1">{alertMetrics.length > 0 ? `${alertMetrics.length} drift signal${alertMetrics.length === 1 ? "" : "s"} across ${affectedGroups.size} affected segment${affectedGroups.size === 1 ? "" : "s"}` : label}</div></div>
       <div className="text-sm" style={{ color: "#94a39d" }}>{manifest.reference_unit_ids.length} reference → {manifest.current_unit_ids.length} current</div>
     </div>
     <div className="mt-4 h-8 flex overflow-hidden border" style={{ borderColor: "#26332e" }}><div style={{ width: `${100 * manifest.reference_unit_ids.length / Math.max(1, manifest.reference_unit_ids.length + manifest.current_unit_ids.length)}%`, background: "#1f5f4b" }} /><div className="flex-1" style={{ background: "#295a78" }} /></div>
     <div className="mt-3 text-xs" style={{ color: "#94a39d" }}>
-      {awaitingEvaluator
+      {frozen && collecting ? "Collection stopped. Preview a new reference to resume monitoring." : awaitingEvaluator
         ? `Membership is fixed at ${manifest.current_unit_ids.length}/${target}; no comparison or alert decision will run until its evaluator evidence is complete.`
         : collecting ? `Prospective bucket ${manifest.current_unit_ids.length}/${target}; no comparison or alert decision has run.` : `Completed comparison look ${manifest.comparison_index} · alert threshold ${comparison.alpha_threshold.toPrecision(3)} · ${policy?.sequential_method || "configured sequential correction"}`}
     </div>
@@ -310,8 +311,8 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
     <MonitorComparisonMetrics comparison={comparison}
       referenceSummary={manifest.reference_summary}
       currentSummary={manifest.current_summary}
-      earlierDefinition={response.state === "requires_rebootstrap"} onOpenTrace={openEvidenceTrace} />
-    {comparison.status === "insufficient" && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{awaitingEvaluator ? "Run the selected evaluator, then run this monitor again. To stop measuring that evaluator, preview and activate a replacement monitor." : collecting ? "No statistical test was run because the prospective bucket is still collecting." : "The bucket closed, but no metric met its configured eligible-unit minimums; no alert/no-alert conclusion was produced."}</p>}
+      earlierDefinition={frozen} onOpenTrace={openEvidenceTrace} />
+    {!(frozen && collecting) && comparison.status === "insufficient" && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{awaitingEvaluator ? "Run the selected evaluator, then run this monitor again. To stop measuring that evaluator, preview and activate a replacement monitor." : collecting ? "No statistical test was run because the prospective bucket is still collecting." : "The bucket closed, but no metric met its configured eligible-unit minimums; no alert/no-alert conclusion was produced."}</p>}
     {comparison.unseen_group_share > 0 && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{comparison.status === "reference_stale" ? "Comparison suspended" : "Coverage note"}: {(100 * comparison.unseen_group_share).toFixed(1)}% of current traces are outside the frozen {policy?.grouping_mode === "cluster" ? "cluster" : "provider/model"} reference{comparison.unassigned_group_share > 0 ? ` (${(100 * comparison.unassigned_group_share).toFixed(1)}% are unassigned)` : ""}.{comparison.status === "reference_stale" ? " Review the policy before creating a new candidate; Verdict did not silently rebase it." : " These traces were excluded from like-for-like metric tests."}</p>}
   </section>;
 }
@@ -437,7 +438,8 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
         <p>{candidate.snapshot.manifest.reference_unit_ids.length} historical reference calls · {candidate.snapshot.manifest.current_unit_ids.length} historical current calls.</p>
         <p>Reference floor: {candidate.policy.minimum_reference} eligible calls with a measured metric · {referenceReady ? "met" : "not met"}.</p>
         <p>New traffic target after activation: {candidate.policy.prospective_target} calls. Historical current calls do not count toward it.</p>
-      </div> : active?.policy ? <p className="text-sm mt-3" style={{ color: "#94a39d" }}>The saved policy is collecting toward {active.policy.prospective_target} new calls. The comparison below shows actual progress and evidence coverage.</p>
+      </div> : requiresRebootstrap ? <p className="text-sm mt-3">The saved policy needs a new reference.</p>
+        : active?.policy ? <p className="text-sm mt-3" style={{ color: "#94a39d" }}>The saved policy is collecting toward {active.policy.prospective_target} new calls. The comparison below shows actual progress and evidence coverage.</p>
         : <p className="text-sm mt-3" style={{ color: "#94a39d" }}>{traceCount ? "Preview a comparison to see its actual cohort counts and sample readiness." : "Capture genuine completed provider calls before previewing a statistical comparison."}</p>}
       <p className="text-xs mt-4" style={{ color: "#94a39d" }}>Destination: in-app Monitoring. A saved policy does not start the separate worker or configure external delivery.</p>
       {excludedTraceCount != null && <p className="text-xs mt-2" style={{ color: "#94a39d" }}>Monitor input: {traceCount.toLocaleString()} of {totalTraces.toLocaleString()} stored traces eligible · {excludedTraceCount.toLocaleString()} excluded. This is eligibility across the store, not the selected historical window.</p>}
