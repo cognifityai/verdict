@@ -345,3 +345,42 @@ def test_same_call_tool_count_changes_the_stored_blank_fact(store):
         row = store.get_trace("answer")
         assert response_is_blank(response=row.response_redacted, tags=row.tags,
                                  finish_reason=row.finish_reason) is expected
+
+
+def test_oversized_tag_set_cannot_erase_an_explicit_stream_veto(store):
+    status = "verdict.stream_completion"
+    calls = "verdict.response_tool_calls"
+    original = replace(trace(), finish_reason="stop", tags={status: "complete", "color": "green"})
+    store.insert_trace(original)
+    assert evaluate(store)["completed"] == 1
+    store.insert_trace(replace(original, tags={
+        status: "partial", calls: "1", "extra": "x" * 1_000_001,
+    }))
+    assert store.list_judgments_for_trace("answer") == []
+    assert store.get_trace("answer").tags == {status: "partial", calls: "1", "color": "green"}
+    assert len(store.list_judgments_for_trace("answer", include_stale=True)) == 1
+
+
+@pytest.mark.parametrize("mode", ["redact", "hash"])
+def test_oversized_tag_fallback_never_copies_arbitrary_marker_text(mode):
+    from verdict.redaction import sanitize_trace
+
+    status = "verdict.stream_completion"
+    calls = "verdict.response_tool_calls"
+    tags = {status: "private-synthetic-marker", calls: "not-a-count", "extra": "x" * 1_000_001}
+    item = sanitize_trace(replace(trace(), tags=tags), mode=mode, secret="synthetic")
+    assert item.tags == {
+        "verdict.redaction_status": "<REDACTED>", status: "unknown", calls: "unknown",
+    }
+    assert sanitize_trace(item).tags == item.tags
+
+
+@pytest.mark.parametrize("state,count", [("complete", "0"), ("partial", "2"), ("error", "1")])
+def test_tag_node_limit_keeps_only_bounded_response_facts(state, count):
+    from verdict.redaction import sanitize_trace
+
+    markers = {"verdict.stream_completion": state, "verdict.response_tool_calls": count}
+    tags = {**markers, **{str(i): "other" for i in range(10_001)}}
+    item = sanitize_trace(replace(trace(), tags=tags))
+    assert item.tags == {**markers, "verdict.redaction_status": "<REDACTED>"}
+    assert sanitize_trace(item).tags == item.tags

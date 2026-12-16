@@ -78,7 +78,10 @@ When updating the same trace, an explicit `verdict.stream_completion` or
 preserves the previous value. For example, a usage-only update cannot turn
 a partial stream into a completed response. A later explicit completion
 can restore a score only while the original evidence and owner still match.
-Other tags retain their original values. Use a fresh trace ID for a new call.
+Other tags retain their original values. If a tag map exceeds the redaction
+budget, only independently validated completion states and bounded numeric
+counts survive alongside the redaction status. Unsafe marker values become
+unknown. Use a fresh trace ID for a new call.
 
 Migrations derive identities for existing traces without assigning identities
 to old judgments. The read-only dashboard withholds current scores from a store
