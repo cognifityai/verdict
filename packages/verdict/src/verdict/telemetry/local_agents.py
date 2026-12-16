@@ -1241,6 +1241,20 @@ def _usable_claude_fragment(
     )
 
 
+def _claude_session_matches(
+    row: dict[str, object], session_id: str, parent_session_id: str | None,
+) -> bool:
+    """Intermediate rows can omit identity but cannot contradict their linked session."""
+    session = parent_session_id or session_id
+    agent = session_id if parent_session_id else None
+    return (
+        not _repeated(row, "sessionId", "agentId", "isSidechain")
+        and row.get("sessionId", session) == session
+        and row.get("agentId", agent) == agent
+        and row.get("isSidechain", bool(parent_session_id)) is bool(parent_session_id)
+    )
+
+
 def _claude_row_owner(
     row: dict[str, object], owners: dict[str, int | None], current: int,
 ) -> int | None:
@@ -1277,6 +1291,8 @@ def _claude_input_peaks(
             return {}
         # A new request is a root even when its parent is the previous answer.
         owner = index if position in starts else _claude_row_owner(row, owners, index)
+        if not _claude_session_matches(row, session_id, parent_session_id):
+            owner = None
         uuid = row.get("uuid")
         if isinstance(uuid, str) and uuid and owners.setdefault(uuid, owner) != owner:
             return {}
@@ -1287,12 +1303,8 @@ def _claude_input_peaks(
                 excluded.update((owner, index))
             message = row.get("message")
             if (not isinstance(message, dict)
-                    or _repeated(row, "message", "sessionId", "agentId", "isSidechain")
-                    or _repeated(message, "id")
-                    or row.get("sessionId", parent_session_id or session_id)
-                    != (parent_session_id or session_id)
-                    or row.get("agentId") != (session_id if parent_session_id else None)
-                    or row.get("isSidechain", bool(parent_session_id)) is not bool(parent_session_id)
+                    or _repeated(row, "message") or _repeated(message, "id")
+                    or (parent_session_id is not None and "agentId" not in row)
                     or row.get("isMeta", False) is not False):
                 return {}
             if kind == "user" and _ambiguous_claude_request(row, message):

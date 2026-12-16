@@ -2676,6 +2676,29 @@ def test_peak_input_follows_parentage_through_intermediate_records(tmp_path: Pat
     assert peaks == ([36, 36] if link == "valid" else [None, None])
 
 
+@pytest.mark.parametrize(("identity", "linked", "expected"), [
+    ('"sessionId":"claude-session-1","isSidechain":false', True, 36),
+    ('"sessionId":"other"', True, None),
+    ('"sessionId":"other"', False, 36),
+    ('"agentId":"child"', True, None),
+    ('"isSidechain":true', True, None),
+    ('"sessionId":"other","sessionId":"claude-session-1"', True, None),
+    ('"sessionId":"claude-session-1","sessionId":"other"', True, None),
+])
+def test_peak_input_checks_ownership_on_referenced_progress(
+    tmp_path: Path, identity: str, linked: bool, expected: int | None,
+) -> None:
+    request, first = _claude_records()[:2]
+    first["parentUuid"] = "p2" if linked else "user-1"
+    (tmp_path / "session.jsonl").write_text(
+        json.dumps(request) + "\n"
+        '{"type":"progress","uuid":"p1","parentUuid":"user-1",' + identity + '}\n'
+        '{"type":"progress","uuid":"p2","parentUuid":"p1"}\n' + json.dumps(first) + "\n"
+    )
+    [turn] = _input_detail(tmp_path)
+    assert turn["tokenUsage"].get("peakInputContextTokens") == expected
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "postgres", "memory", "buffered"])
 def test_peak_input_generic_update_invalidates_only_changed_usage(tmp_path: Path, backend: str) -> None:
     request, first = _claude_records()[:2]
