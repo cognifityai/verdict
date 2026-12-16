@@ -1234,11 +1234,25 @@ def _usable_claude_fragment(
         and message.get("role", "assistant") == "assistant"
         and isinstance(model, str) and bool(model.strip()) and not model.lstrip().startswith("<")
         and row.get("isApiErrorMessage", False) is False
-        and not _repeated(row, "requestId", "timestamp", "parentUuid", "isApiErrorMessage")
+        and not _repeated(row, "requestId", "timestamp", "isApiErrorMessage")
         and not _repeated(message, "usage", "model", "role", "content")
         and not _repeated(message.get("usage"), "input_tokens", "cache_read_input_tokens",
                           "cache_creation_input_tokens", "output_tokens")
     )
+
+
+def _claude_row_owner(
+    row: dict[str, object], owners: dict[str, int | None], current: int,
+) -> int | None:
+    """Follow explicit references through progress and tool rows in file order."""
+    links = ("parentUuid", "sourceToolAssistantUUID")
+    if _repeated(row, *links):
+        return None
+    parents = {
+        owners.get(value) if isinstance(value, str) else None
+        for key in links if (value := row.get(key)) is not None
+    }
+    return next(iter(parents), current) if len(parents) <= 1 else None
 
 
 def _claude_input_peaks(
@@ -1252,7 +1266,7 @@ def _claude_input_peaks(
     the attribution or completion of an earlier one.
     """
     excluded: set[int] = {len(turns) - 1} if partial_tail else set()
-    owners: dict[str, int] = {}
+    owners: dict[str, int | None] = {}
     responses: dict[str, tuple[int, str]] = {}
     requests: dict[str, str] = {}
     index = -1
@@ -1261,7 +1275,16 @@ def _claude_input_peaks(
         kind = row.get("type")
         if _repeated(row, "type", "isMeta", "uuid"):
             return {}
+        # A new request is a root even when its parent is the previous answer.
+        owner = index if position in starts else _claude_row_owner(row, owners, index)
+        uuid = row.get("uuid")
+        if isinstance(uuid, str) and uuid and owners.setdefault(uuid, owner) != owner:
+            return {}
         if kind in ("user", "assistant") and row.get("isMeta") is not True:
+            if owner is None:
+                return {}
+            if owner != index:
+                excluded.update((owner, index))
             message = row.get("message")
             if (not isinstance(message, dict)
                     or _repeated(row, "message", "sessionId", "agentId", "isSidechain")
@@ -1274,12 +1297,6 @@ def _claude_input_peaks(
                 return {}
             if kind == "user" and _ambiguous_claude_request(row, message):
                 return {}
-            if position not in starts:
-                for parent in (row.get("parentUuid"), row.get("sourceToolAssistantUUID")):
-                    if parent is not None and (
-                        not isinstance(parent, str) or owners.get(parent) != index
-                    ):
-                        excluded.add(index)
             if kind == "assistant":
                 response = _provider_response_id(message.get("id"))
                 model = message.get("model")
@@ -1288,20 +1305,17 @@ def _claude_input_peaks(
                 if response is None or not response.strip():
                     excluded.add(index)
                 else:
-                    owner, original_model = responses.setdefault(
+                    response_owner, original_model = responses.setdefault(
                         response, (index, model if isinstance(model, str) else ""),
                     )
-                    if owner != index or original_model != model:
-                        excluded.update((owner, index))
+                    if response_owner != index or original_model != model:
+                        excluded.update((response_owner, index))
                     request = row.get("requestId")
                     if request is not None and (
                         not isinstance(request, str) or not request.strip()
                         or requests.setdefault(response, request) != request
                     ):
                         excluded.add(index)
-        uuid = row.get("uuid")
-        if isinstance(uuid, str) and uuid and owners.setdefault(uuid, index) != index:
-            return {}
 
     fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
     peaks = {}

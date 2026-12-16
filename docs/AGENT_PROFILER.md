@@ -298,7 +298,9 @@ cannot tell you how much of the context window remained. A recorded zero
 appears as zero. Verdict hides the peak if any recorded call lacks an input
 component, a response is ambiguous or failed, or the counts conflict with
 the stored turn. An unfinished final record withholds the last turn’s peak.
-Unclear session ownership or request boundaries can affect the whole file.
+A response that points to another turn invalidates both peaks. Unresolved
+references, unclear session ownership or ambiguous request boundaries can
+affect the whole file. Later changes to a turn’s usage clear its old peak.
 
 Rescan the original local history after upgrading. The measurement is available
 on the same bounded set of turns as run detail. It stays local to the imported

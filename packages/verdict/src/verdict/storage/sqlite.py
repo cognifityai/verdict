@@ -73,6 +73,7 @@ from verdict.local_source_revision import (
     LocalSourceRevision,
     revision_from_row,
     same_recent_window,
+    same_turn_usage,
     snapshot_input_peak,
     validate_recent_window_json,
     verify_retained_local_evidence,
@@ -1387,7 +1388,9 @@ class SQLiteStorage:
                     int(turn.response_truncated),
                     turn.progress_redacted,
                     snapshot_input_peak(input_peaks, incoming, turn),
-                    input_peaks is not None,
+                    input_peaks is not None or not same_turn_usage(
+                        current_turns.get(turn.turn_id), turn,
+                    ),
                 )
                 for incoming, turn in zip(bundle.turns, turns, strict=True)
             ],

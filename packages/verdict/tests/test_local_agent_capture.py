@@ -2645,6 +2645,80 @@ def test_peak_input_isolated_across_turns_and_partial_tail(tmp_path: Path) -> No
     assert [t["tokenUsage"].get("peakInputContextTokens") for t in turns] == [None, None, 36, None]
 
 
+@pytest.mark.parametrize("link", ["direct", "progress", "forward", "duplicate", "valid"])
+def test_peak_input_follows_parentage_through_intermediate_records(tmp_path: Path, link: str) -> None:
+    request, first = _claude_records()[:2]
+    first["message"]["content"] = []
+    second = {**first, "uuid": "second", "message": {**first["message"], "id": "msg-2"}}
+    rows = [request, first, {**request, "uuid": "u2", "parentUuid": first["uuid"]}, second]
+    parent = first["uuid"]
+    if link in {"progress", "valid"}:
+        rows.extend([
+            {"type": "progress", "uuid": "p1",
+             "parentUuid": "second" if link == "valid" else parent},
+            {"type": "progress", "uuid": "p2", "parentUuid": "p1"},
+        ])
+        parent = "p2"
+    late = {**second, "uuid": "late", "parentUuid": "future" if link == "forward" else parent,
+            "message": {**second["message"], "id": "late-call"}}
+    if link == "duplicate":
+        late["parentUuid"] = "second"
+    _write_jsonl(tmp_path / "session.jsonl", rows)
+    with (tmp_path / "session.jsonl").open("a") as handle:
+        source = json.dumps(late)
+        if link == "duplicate":
+            source = source.replace('"type":', '"sourceToolAssistantUUID":"assistant-1",'
+                                    '"sourceToolAssistantUUID":"second","type":')
+        handle.write(source + "\n")
+        if link == "forward":
+            handle.write('{"type":"progress","uuid":"future","parentUuid":"assistant-1"}\n')
+    peaks = [t["tokenUsage"].get("peakInputContextTokens") for t in _input_detail(tmp_path)]
+    assert peaks == ([36, 36] if link == "valid" else [None, None])
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres", "memory", "buffered"])
+def test_peak_input_generic_update_invalidates_only_changed_usage(tmp_path: Path, backend: str) -> None:
+    request, first = _claude_records()[:2]
+    first["message"].update(content=[], stop_reason="end_turn")
+    _write_jsonl(tmp_path / "session.jsonl", [
+        request, first, {**request, "uuid": "u2"},
+        {**first, "uuid": "second", "message": {**first["message"], "id": "msg-2"}},
+    ])
+    with ExitStack() as stack:
+        database = str(tmp_path / "test.db")
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            database = stack.enter_context(isolated_test_dsn(dsn))
+            storage = PostgresStorage(database)
+        elif backend == "memory":
+            storage = InMemoryStorage()
+        else:
+            storage = SQLiteStorage(database)
+            if backend == "buffered":
+                storage = BufferedStorage(storage)
+        stack.callback(storage.close)
+        assert capture_local_agents(storage, tenant_id="local", claude_root=tmp_path).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+        turn, other = bundle.turns
+        service = AgentCaptureService(storage)
+        changed = replace(turn, input_tokens=912, total_tokens=939)
+        for incoming, expected in [(turn, 36), (changed, None), (changed, None)]:
+            service.append(evidence_contract.AgentCaptureBatch(bundle.session, bundle.run, (incoming,)))
+            if backend == "memory":
+                peaks = storage._local_input_peaks[("local", bundle.run.run_id)]
+                assert [peaks.get(t.turn_id) for t in (turn, other)] == [expected, 36]
+            else:
+                detail = build_agent_run_detail(database, tenant="local", run_id=bundle.run.run_id)
+                assert [t["tokenUsage"].get("peakInputContextTokens")
+                        for t in detail["turns"]] == [expected, 36]
+
+
 def test_peak_input_conflicting_request_time(tmp_path: Path) -> None:
     request, first = _claude_records()[:2]
     source = json.dumps(request).replace('"timestamp":', '"timestamp": "2026-08-31T00:00:00Z", "timestamp":')

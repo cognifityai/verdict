@@ -41,11 +41,25 @@ def safe_input_peak(value: object, turn: AgentTurn) -> int | None:
     return value if type(redact_structure(value)) is int else None
 
 
+def same_turn_usage(previous: AgentTurn | None, merged: AgentTurn) -> bool:
+    """A call maximum is meaningful only alongside the usage from its own snapshot."""
+    return (
+        previous is not None
+        and previous.input_tokens == merged.input_tokens
+        and previous.cached_input_tokens == merged.cached_input_tokens
+        and previous.cache_write_input_tokens == merged.cache_write_input_tokens
+        and previous.output_tokens == merged.output_tokens
+        and previous.reasoning_output_tokens == merged.reasoning_output_tokens
+        and previous.total_tokens == merged.total_tokens
+        and previous.token_usage_basis == merged.token_usage_basis
+    )
+
+
 def snapshot_input_peak(
     peaks: dict[str, int] | None, incoming: AgentTurn, merged: AgentTurn,
 ) -> int | None:
     """Never pair an imported maximum with older totals retained by the generic merge."""
-    if not peaks or incoming.total_tokens != merged.total_tokens:
+    if not peaks or not same_turn_usage(incoming, merged):
         return None
     return safe_input_peak(peaks.get(incoming.turn_id), merged)
 

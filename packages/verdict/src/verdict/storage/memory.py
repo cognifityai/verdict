@@ -67,6 +67,7 @@ from verdict.local_source_revision import (
     LocalSourceRevision,
     local_scope_partial,
     same_recent_window,
+    same_turn_usage,
     snapshot_input_peak,
     validate_recent_window_json,
     verify_retained_local_evidence,
@@ -649,6 +650,11 @@ class InMemoryStorage:
                 elif (window is None and self._local_recent_windows.get(run_key, {}).get("schema")
                       == "local-recent-window-v2"):
                     self._local_recent_windows.pop(run_key, None)
+            elif run_key in self._local_input_peaks:
+                for turn in turns:
+                    previous = self._agent_turns.get((tenant_id, run.run_id, turn.turn_id))
+                    if not same_turn_usage(previous, turn):
+                        self._local_input_peaks[run_key].pop(turn.turn_id, None)
             self._agent_runs[run_key] = copy.deepcopy(run)
             self._agent_turns.update(
                 {(tenant_id, run.run_id, turn.turn_id): copy.deepcopy(turn) for turn in turns}
