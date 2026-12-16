@@ -786,7 +786,7 @@ class _StreamingWrapper(StreamIterator):
                 self._trace.input_tokens = self._input_tokens
             if self._output_tokens is not None:
                 self._trace.output_tokens = self._output_tokens
-            if self._stop_reason is not None and not is_error:
+            if self._stop_reason is not None:
                 self._trace.finish_reason = self._stop_reason
             if not is_error or self._tool_use_blocks:
                 record_response_tool_calls(self._trace, self._tool_use_blocks)

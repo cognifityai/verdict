@@ -264,6 +264,7 @@ def test_transport_failure_after_usage_retains_observations_and_error(tmp_path, 
         [trace] = reopened.list_traces()
         assert trace.error and trace.response_redacted.startswith("OK")
         assert (trace.input_tokens, trace.output_tokens) == (2, 3 if messages else 1)
+        assert trace.finish_reason == ("end_turn" if messages else "stop")
         [unit] = trace_monitor_units([trace])
         assert unit.metrics["provider_error"]
         assert "response_empty" not in unit.metrics
