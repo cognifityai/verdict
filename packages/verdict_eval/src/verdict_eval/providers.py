@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from verdict.judge_destination import endpoint_digest, resolve_endpoint
+from verdict.judge_destination import DEFAULT_ENDPOINTS, endpoint_digest, resolve_endpoint
 
 
 @dataclass
@@ -126,6 +126,26 @@ def _checked_destination(actual: object, expected: str) -> str:
     return endpoint_digest(expected)
 
 
+class _GatewayError(RuntimeError):
+    """Keep the status used for spend accounting without copying the URL."""
+
+    def __init__(self, provider: str, status: int | None):
+        self.status_code = status
+        super().__init__(f"{provider} judge request failed" + (f" (HTTP {status})" if status else ""))
+
+
+def _native_completion(adapter, req: CompletionRequest) -> CompletionResponse:
+    # A caller may have changed the native client after approval.
+    _ = adapter.destination_fingerprint
+    try:
+        return _with_retry(adapter._complete_once, req, max_attempts=adapter._max_retries)
+    except Exception as exc:
+        if adapter._endpoint == DEFAULT_ENDPOINTS[adapter.name] + "/":
+            raise
+        # SDK errors can include a custom path even when the server never echoed it.
+        raise _GatewayError(adapter.name, _structured_http_status(exc)) from None
+
+
 class AnthropicAdapter:
     """Live Anthropic adapter. Lazy-imports the SDK.
 
@@ -165,9 +185,7 @@ class AnthropicAdapter:
         return _checked_destination(self._client.base_url, self._endpoint)
 
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        # A caller may have changed the native client after approval.
-        _ = self.destination_fingerprint
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def _complete_once(self, req: CompletionRequest) -> CompletionResponse:
         # Anthropic separates "system" from "messages"; combine if needed
@@ -233,9 +251,7 @@ class OpenAIAdapter:
         return _checked_destination(self._client.base_url, self._endpoint)
 
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        # A caller may have changed the native client after approval.
-        _ = self.destination_fingerprint
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def temperature_supported(self, model: str) -> bool:
         """Per-model temperature support; judges record it in the evaluator identity."""
@@ -442,9 +458,7 @@ class GoogleAdapter:
         return _checked_destination(self._client._api_client._http_options.base_url, self._endpoint)
 
     def complete(self, req: CompletionRequest) -> CompletionResponse:
-        # A caller may have changed the native client after approval.
-        _ = self.destination_fingerprint
-        return _with_retry(self._complete_once, req, max_attempts=self._max_retries)
+        return _native_completion(self, req)
 
     def _complete_once(self, req: CompletionRequest) -> CompletionResponse:
         # Gemini's API separates system instruction from messages
