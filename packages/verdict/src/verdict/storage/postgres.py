@@ -1196,13 +1196,13 @@ class PostgresStorage:
         tenant_id, session_id, user_id_hash, cluster_id, tags, cost_usd,
         analysis_started_at_us, analysis_started_at_state,
         analysis_raw_messages_utf8_bytes, analysis_raw_messages_state,
-        service_name, environment, evaluation_fingerprint"""
+        service_name, environment"""
 
     def _insert_trace_cursor(self, cur, trace: Trace) -> None:
         # Only the fixed, class-owned column list is interpolated; every trace
         # value remains a driver-bound parameter.
         sql = (
-            f"INSERT INTO traces ({self._TRACE_COLUMNS}) VALUES ("  # nosec B608
+            f"INSERT INTO traces ({self._TRACE_COLUMNS}, evaluation_fingerprint) VALUES ("  # nosec B608
             "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,"
             "%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (trace_id) DO UPDATE SET "

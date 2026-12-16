@@ -203,7 +203,6 @@ class IssueNotices:
         """Idempotently scan every post-activation event, including late imports."""
         if not 1 <= page_size <= 1000:
             raise ValueError("issue scan page size must be 1-1000")
-        # Ensures the additive control table exists for an empty/legacy store.
         current = ControlStore(self.storage_url).list_current(tenant)
         if not any(item["kind"] == "schedule" and item["documentId"] == "daily"
                    and item["state"] == "active" for item in current):

@@ -130,6 +130,10 @@ class SetupRoutes:
             roots.append(Path(value).expanduser())
         return roots[0], roots[1]
 
+    def has_table(self, name: str) -> bool:
+        with read_connection(self.storage_url) as conn:
+            return has_table(conn, name)
+
     def read_storage(self):
         return self._storage(read_only=True)
 
@@ -346,10 +350,8 @@ class SetupRoutes:
             if not self.request_matches_tenant(request):
                 return JSONResponse({"error": "setup unavailable"}, status_code=403)
             try:
-                with read_connection(self.storage_url) as conn:
-                    tracked = has_table(conn, "local_source_scan_attempts")
                 rows = []
-                if tracked:
+                if self.has_table("local_source_scan_attempts"):
                     storage = self.read_storage()
                     try:
                         rows = storage.local_scan_attempt_summary(self.tenant_id)

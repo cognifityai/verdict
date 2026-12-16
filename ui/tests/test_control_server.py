@@ -1101,3 +1101,43 @@ def test_dashboard_gets_do_not_install_evidence_migrations(tmp_path, request, ba
     reopened = _resolve_storage(url)
     assert len(reopened.list_judgments_for_trace("one")) == 1
     reopened.close()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_dashboard_details_do_not_require_the_evaluation_schema(tmp_path, request, backend, legacy):
+    from verdict.client import _resolve_storage
+
+    path = tmp_path / "old-details.db"
+    url = f"sqlite:///{path}"
+    if backend == "postgres":
+        dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                        allow_any_database=False)
+        if dsn is None:
+            pytest.skip(reason)
+        resources = ExitStack()
+        request.addfinalizer(resources.close)
+        url = resources.enter_context(isolated_test_dsn(dsn))
+    if legacy:
+        store = _resolve_storage(url)
+        store.insert_trace(Trace(trace_id="one", prompt_redacted="List one herb."))
+        store.close()
+        with ControlStore(url)._connect() as conn:
+            conn.execute("DROP VIEW current_judgments")
+            if backend == "sqlite":
+                conn.execute("DROP TRIGGER invalidate_trace_evaluation")
+            conn.execute("ALTER TABLE traces DROP COLUMN evaluation_fingerprint")
+            conn.commit()
+
+    async def read():
+        transport = httpx.ASGITransport(app=create_app(storage=url))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            client.headers["X-Verdict-Setup"] = (await client.get("/api/setup/token")).json()["setupToken"]
+            spans = await client.get("/api/explain/spans/one")
+            assert spans.status_code == (200 if legacy else 404)
+            detail = await client.get("/api/data/conversations/" + "a" * 32)
+            assert detail.status_code == 404
+
+    asyncio.run(read())
+    if backend == "sqlite":
+        assert path.exists() is legacy

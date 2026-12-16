@@ -8,6 +8,11 @@ the product is refined.
 
 ### Changed
 
+- Dashboard reads preserve the existing database schema, even on first
+  load. Opening the dashboard no longer makes older scores appear current
+  on a subsequent refresh. The worker sends one startup heartbeat and then
+  waits for its regular interval before writing again.
+
 - The ordinary adjacent-turn correction preset now asks about explicit
   corrections and re-explanations without requiring proof of fault. Its
   version and evaluator identity change. Saved reviews keep their wording.
