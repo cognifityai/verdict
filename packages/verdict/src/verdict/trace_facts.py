@@ -32,6 +32,18 @@ _TERMINAL_REASONS = _TOOL_CALL_FINISH_REASONS | {
 _STREAM = "verdict.stream_completion"
 
 
+def response_marker_updates(tags: dict) -> dict[str, str]:
+    """A same-call update can correct response facts without changing routing.
+
+    Missing keys make no assertion. An explicit malformed value stays unknown,
+    since a JSON null in a merge patch would silently delete a partial marker.
+    """
+    return {
+        key: tags[key] if isinstance(tags[key], str) else "unknown"
+        for key in (_STREAM, RESPONSE_TOOL_CALLS_TAG) if key in tags
+    }
+
+
 def _reason(value: object) -> str:
     return value.strip(" ").lower() if isinstance(value, str) else ""
 
@@ -63,9 +75,19 @@ def _recorded_tool_call_count(tags: object) -> int | None:
     count = tags.get(RESPONSE_TOOL_CALLS_TAG) if isinstance(tags, dict) else None
     # ASCII digits only: ``str.isdigit`` also accepts characters such as "²"
     # that ``int`` rejects, and the length bound keeps ``int`` within its limit.
-    if isinstance(count, str) and count.isascii() and count.isdigit() and len(count) <= 9:
+    if isinstance(count, str) and len(count) <= 9 and count.isascii() and count.isdigit():
         return int(count)
     return None
+
+
+def bounded_response_markers(tags: dict) -> dict[str, str]:
+    """Allow only typed response facts when the full map exceeds the privacy budget."""
+    markers = response_marker_updates(tags)
+    if _STREAM in markers and markers[_STREAM] not in ("complete", "partial", "error"):
+        markers[_STREAM] = "unknown"
+    if RESPONSE_TOOL_CALLS_TAG in markers and _recorded_tool_call_count(markers) is None:
+        markers[RESPONSE_TOOL_CALLS_TAG] = "unknown"
+    return markers
 
 
 def response_has_tool_calls(*, tags: object, finish_reason: object) -> bool:

@@ -1537,11 +1537,17 @@ def sanitize_trace(
     # Keep the marker rather than silently dropping to {}: an over-budget or
     # unrepresentable structure must be visible, not indistinguishable from
     # "this trace had no tags".
-    trace.tags = (
-        sanitized_tags
-        if isinstance(sanitized_tags, dict)
-        else {"verdict.redaction_status": str(sanitized_tags)}
-    )
+    if not isinstance(sanitized_tags, dict):
+        fallback = {"verdict.redaction_status": str(sanitized_tags)}
+        if isinstance(trace.tags, dict):
+            from verdict.trace_facts import bounded_response_markers
+
+            # A large sibling cannot turn an explicit partial response into
+            # an unmarked legacy answer. Never copy arbitrary values here.
+            markers = bounded_response_markers(trace.tags)
+            fallback.update(redact_structure(markers, mode=mode, secret=secret))
+        sanitized_tags = fallback
+    trace.tags = sanitized_tags
     return trace
 
 

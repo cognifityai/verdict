@@ -181,6 +181,7 @@ from verdict.storage.turn_tool_evidence import (
 )
 from verdict.trace_facts import (
     TERMINAL_REASON_SQL,
+    response_marker_updates,
     trace_evaluation_fingerprint,
     trace_evaluation_owner_prefix,
 )
@@ -1213,6 +1214,8 @@ class PostgresStorage:
             "input_tokens = EXCLUDED.input_tokens, "
             "output_tokens = EXCLUDED.output_tokens, "
             "finish_reason = EXCLUDED.finish_reason, "
+            "tags = CASE WHEN traces.tags IS NULL OR jsonb_typeof(traces.tags)='object' "
+            "THEN COALESCE(traces.tags,'{}'::jsonb) || %s::jsonb ELSE traces.tags END, "
             "error = EXCLUDED.error, "
             "latency_ms = EXCLUDED.latency_ms, "
             "prompt_redacted = EXCLUDED.prompt_redacted, "
@@ -1258,6 +1261,7 @@ class PostgresStorage:
                 trace.service_name,
                 trace.environment,
                 trace_evaluation_fingerprint(trace),
+                json.dumps(response_marker_updates(trace.tags)),
             ),
         )
         if cur.rowcount != 1:

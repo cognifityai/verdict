@@ -576,3 +576,45 @@ if __name__ == "__main__":
     import sys
 
     sys.exit(1 if _run_all() else 0)
+
+
+def test_queue_full_cannot_apply_an_older_partial_after_finalization(tmp_path, monkeypatch):
+    import queue
+    from dataclasses import replace
+
+    release = threading.Event()
+
+    class PausedQueue(queue.Queue):
+        """Hold the consumer until the producer first waits for capacity."""
+
+        def get(self, *args, **kwargs):
+            assert release.wait(5)
+            return super().get(*args, **kwargs)
+
+        def put(self, item, block=True, timeout=None):
+            if block:
+                release.set()
+            return super().put(item, block, timeout)
+
+    path = str(tmp_path / "ordered.db")
+    monkeypatch.setattr(queue, "Queue", PausedQueue)
+    buf = BufferedStorage(SQLiteStorage(path), max_queue=1, batch_size=1)
+    pending = replace(_trace("same"), finish_reason="in_progress",
+                      tags={"verdict.stream_completion": "partial"})
+    try:
+        buf.insert_trace(pending)
+        buf.insert_trace(replace(pending, finish_reason="stop",
+                                 tags={"verdict.stream_completion": "complete"}))
+        buf.flush(timeout=5)
+        assert buf.dropped_to_sync == 1
+        assert buf.written == 2 and buf.write_errors == 0
+    finally:
+        release.set()
+        buf.close()
+    store = SQLiteStorage(path)
+    try:
+        row = store.get_trace("same")
+        assert row.finish_reason == "stop"
+        assert row.tags["verdict.stream_completion"] == "complete"
+    finally:
+        store.close()
