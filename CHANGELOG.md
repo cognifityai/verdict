@@ -8,6 +8,11 @@ the product is refined.
 
 ### Changed
 
+- The ordinary adjacent-turn correction preset now asks about explicit
+  corrections and re-explanations without requiring proof of fault. Its
+  version and evaluator identity change. Saved reviews keep their wording.
+  Historical audits and fixed text-only reviews are unchanged.
+
 - Capture enabled answer text, tool counts and reported usage for buffered
   and default-parsed streaming raw responses from OpenAI Chat, OpenAI
   Responses and Anthropic Messages. Capture typed Chat parses where available.
