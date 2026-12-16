@@ -8756,6 +8756,11 @@ test("a revision-qualified recent event hash loads and opens that exact event", 
   const selected = findAll(tree, (node) => node.type === "details" && node.props.open);
   assert.equal(selected.length, 1);
   assert.match(textOf(selected[0]), /Source event #\s*10/);
+  const scrolls = [];
+  assert.ok(selected[0].props.ref);
+  selected[0].props.ref.current = { scrollIntoView: (options) => scrolls.push(options) };
+  sampleHooks.flushEffects();
+  assert.deepEqual(scrolls, [{ block: "start" }]);
 });
 
 test("switching exact recent events while the first fetch is pending opens the latest event", async () => {
@@ -9183,7 +9188,7 @@ test("a routed event opens its historical prefix and has one primary target", as
   const ui = await loadUiModule();
   const hooks = createEffectHooks();
   const requests = deferredFetches();
-  const props = { url: "/api/runs", selectedRunId: "r", routedEventId: "reading" };
+  const props = { url: "/api/runs", selectedRunId: "r", routedEventId: "reading", routedTurnId: "t" };
   render(ui.Runs, hooks, props);
   hooks.flushEffects();
   const list = runListPage(0, ["r"], 1);
@@ -9194,11 +9199,20 @@ test("a routed event opens its historical prefix and has one primary target", as
   assert.match(requests[1].url, /event_id=reading/);
   await resolveJson(requests[1], { runId: "r", events: [
     { eventId: "reading", turnId: "t", type: "tool_result", timelineIndex: 3 },
-  ], turns: [], page: { shown: 1, available: 4, offset: 3 } });
+  ], turns: [{ turnId: "t", sequence: 1, events: [] }], page: { shown: 1, available: 4, offset: 3 } });
   const detail = findAll(render(ui.Runs, hooks, props), (n) => n.type?.name === "RunDetail")[0];
   const tree = render(detail.type, createHooks(), detail.props);
   const prefix = findAll(tree, (n) => n.props["aria-label"] === "Historical prefix details")[0];
   assert.equal(prefix.props.open, true);
+  const scrolled = [];
+  globalThis.document = { getElementById: (id) => id.startsWith("lead-") ? null
+    : { scrollIntoView: () => scrolled.push(id) } };
+  try {
+    hooks.flushEffects();
+    assert.deepEqual(scrolled, ["event-reading"]);
+  } finally {
+    delete globalThis.document;
+  }
   const rows = findAll(tree, (n) => n.type?.name === "EventRow")
     .map((row) => render(row.type, createHooks(), row.props));
   assert.equal(rows.filter((row) => row.props.id === "event-reading" && row.props.open).length, 1);
@@ -9237,6 +9251,34 @@ test("Lab opens judged calls with one combined request and retries the same sele
     await resolveJson(requests[2], bundle("next"));
     assert.equal(findAll(current(), (n) => n.type?.name === "Traces")[0].props.judgeStatus, "judged");
     assert.equal(requests.length, 3);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("cold and same-selection Calls failures hide stale rows and retry the full route once", async () => {
+  const ui = await loadUiModule();
+  globalThis.window = { location: { hash: "#tab=explore&section=calls&judge=judged&evaluator=blue",
+    pathname: "/", search: "" }, history: { replaceState() {} },
+    addEventListener() {}, removeEventListener() {} };
+  try {
+    for (const source of ["loading", "live"]) {
+      const attempts = [];
+      const hooks = createEffectHooks();
+      const props = { source, data: bundle("blue"), loadError: "HTTP 503", reloading: false,
+        loadedTraceFilter: { traceJudgeStatus: "judged" },
+        onTraceFilterChange: (...args) => attempts.push(args) };
+      const tree = render(ui.Dashboard, hooks, props);
+      hooks.flushEffects();
+      assert.doesNotMatch(textOf(tree), /Loading model calls/);
+      assert.equal(findAll(tree, (n) => n.type?.name === "Traces").length, 0);
+      const before = attempts.length;
+      findAll(tree, (n) => n.type === "button" && textOf(n) === "Retry loading calls")[0].props.onClick();
+      const loaded = render(ui.Dashboard, hooks, { ...props, source: "live", loadError: null });
+      hooks.flushEffects();
+      assert.equal(findAll(loaded, (n) => n.type?.name === "Traces").length, 1);
+      assert.deepEqual(attempts.slice(before), [["judged", null, null, "blue"]]);
+    }
   } finally {
     delete globalThis.window;
   }

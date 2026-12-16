@@ -66,7 +66,6 @@ export function Runs({
   const [focusEventId, setFocusEventId] = useState(null);
   const [focusTurnId, setFocusTurnId] = useState(routedTurnId);
   const previousRoutedRunId = useRef(routedRunId);
-  const lastScrolledTurn = useRef(null);
   const [runOffset, setRunOffset] = useState(0);
   const [notice, setNotice] = useState({ id: null, loading: false, data: null, error: null });
   const [followups, setFollowups] = useState({ open: false, loading: false, data: null, error: null });
@@ -215,26 +214,18 @@ export function Runs({
   }, [eventOffset, effectiveFocusEventId, focusTurnId, selectedRun?.runId, turnOffset, turnEvaluatorFilter, url]);
 
   useEffect(() => {
-    if (effectiveFocusEventId && detail.runId === selectedRunId && !detail.loading
-        && detail.data?.events?.some((event) => event.eventId === effectiveFocusEventId)
-        && typeof document !== "undefined") {
-      document.getElementById("event-" + effectiveFocusEventId)?.scrollIntoView({ block: "start" });
+    if (detail.loading || detail.runId !== selectedRunId || recentEventId
+        || typeof document === "undefined") return;
+    if (effectiveFocusEventId) {
+      if (!detail.data?.events?.some((event) => event.eventId === effectiveFocusEventId)) return;
+      const target = document.getElementById("lead-event-" + effectiveFocusEventId)
+        || document.getElementById("event-" + effectiveFocusEventId);
+      target?.scrollIntoView({ block: "start" });
+    } else if (!routedFollowupReview && focusTurnId
+        && detail.data?.turns?.some((turn) => turn.turnId === focusTurnId)) {
+      document.getElementById("verdict-focused-turn")?.scrollIntoView({ block: "start" });
     }
-  }, [detail, effectiveFocusEventId, selectedRunId]);
-
-  useEffect(() => {
-    if (!routedFollowupReview && focusTurnId && detail.runId === selectedRunId
-        && detail.data?.turns?.some((turn) => turn.turnId === focusTurnId)
-        && typeof document !== "undefined") {
-      const target = "verdict-focused-turn";
-      const key = `${selectedRunId}:${focusTurnId}:${target}`;
-      if (lastScrolledTurn.current !== key) {
-        document.getElementById(target)?.scrollIntoView({ block: "start" });
-        lastScrolledTurn.current = key;
-      }
-    }
-    else lastScrolledTurn.current = null;
-  }, [detail, focusTurnId, routedFollowupReview, selectedRunId]);
+  }, [detail, effectiveFocusEventId, focusTurnId, recentEventId, routedFollowupReview, selectedRunId]);
 
   if (visibleState.error) return <Notice icon={AlertTriangle} text={`Runs unavailable: ${visibleState.error}`} />;
   if (!visibleState.data) return <Notice icon={RefreshCw} text="Loading agent runs…" />;
@@ -497,6 +488,7 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
   const requestId = useRef(0);
   const analysisRequestId = useRef(0);
   const fullPageRef = useRef(null);
+  const recentEventRef = useRef(null);
   useEffect(() => {
     requestId.current += 1;
     analysisRequestId.current += 1;
@@ -537,7 +529,9 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
     }
   }, [autoAnalyze, readySample?.sourceRevision, fullAnalysis.status, runId]);
   useEffect(() => {
-    if (fullPage.status === "ready") fullPageRef.current?.scrollIntoView?.({ block: "start" });
+    if (fullPage.status !== "ready") return;
+    const page = fullPageRef.current;
+    (page?.querySelector?.("details[open]") || page)?.scrollIntoView({ block: "start" });
   }, [fullPage.status, fullPage.data]);
   const currentWindow = readySample?.schema === "local-recent-window-v2";
   const sampledEvents = Array.isArray(readySample?.events) ? readySample.events : [];
@@ -552,6 +546,14 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
   const visibleEvents = failuresOnly ? reportedFailures : sampledEvents;
   const historicalEvent = readySample?.historicalFocusedEvent === true
     ? readySample.focusedEvent : null;
+  const focused = readySample?.focusedEvent;
+  useEffect(() => {
+    if (focused && focused.eventId === recentReference?.eventId
+        && focused.turnId === recentReference.turnId
+        && (focused.firstSeenRevision || readySample.sourceRevision) === recentReference.revision) {
+      recentEventRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [readySample, recentReference?.eventId, recentReference?.turnId, recentReference?.revision]);
   const findingRevision = (finding) => sampledEvents.find((event) =>
     event.eventId === finding.eventId)?.firstSeenRevision || readySample.sourceRevision;
   async function loadFullPage(after = null, requestedEventId = null) {
@@ -682,7 +684,7 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
       </div>}
       {historicalEvent && <div className="border p-2" style={{ borderColor: color.amber }}>
         <p>Retained event from an earlier source revision. It is outside the current recent window.</p>
-        <details open className="mt-2"><summary>Source event #{historicalEvent.sourceOrdinal + 1} · {historicalEvent.type.replaceAll("_", " ")} · {historicalEvent.status}</summary>
+        <details ref={recentEventRef} open className="mt-2"><summary>Source event #{historicalEvent.sourceOrdinal + 1} · {historicalEvent.type.replaceAll("_", " ")} · {historicalEvent.status}</summary>
           <pre className="text-xs mt-2 whitespace-pre-wrap break-all">{JSON.stringify(historicalEvent.attributes, null, 2)}</pre>
         </details>
       </div>}
@@ -704,7 +706,8 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
           aria-pressed={failuresOnly} onClick={() => setFailuresOnly((current) => !current)}>
           {failuresOnly ? "Show all sampled events" : "Show reported failures"}
         </button>}
-      {visibleEvents.map((event) => <details key={`${event.sourceOrdinal}:${event.eventId}`} open={readySample.focusedEvent?.eventId === event.eventId} className="border p-2" style={{ borderColor: color.border }}>
+      {visibleEvents.map((event) => <details key={`${event.sourceOrdinal}:${event.eventId}`} ref={focused?.eventId === event.eventId ? recentEventRef : null}
+        open={focused?.eventId === event.eventId} className="border p-2" style={{ borderColor: color.border }}>
         <summary className="cursor-pointer">Source event #{event.sourceOrdinal + 1} · {event.type.replaceAll("_", " ")} · {event.status} · {runTime(event.occurredAt)}</summary>
         <p className="text-xs mt-2" style={{ color: color.sub }}>{event.provenance} · {event.privacy}</p>
         {currentWindow && onOpenRecentEvent && <button type="button" className="underline text-xs mt-2" onClick={() => onOpenRecentEvent({ runId, revision: event.firstSeenRevision || readySample.sourceRevision, turnId: event.turnId, eventId: event.eventId })}>Open exact event link</button>}
