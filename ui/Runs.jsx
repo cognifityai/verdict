@@ -1062,7 +1062,7 @@ function EventRow({ event, root, runId, focused = false, onOpenTrace = null, idP
         {event.omissionReason && <div style={{ color: color.amber }}>Omitted: {event.omissionReason}</div>}
         {attributes.map(([name, value]) => <div key={name} className="grid sm:grid-cols-[140px_minmax(0,1fr)] gap-2">
           <span className="font-mono" style={{ color: color.sub }}>{name}</span>
-          <pre className="whitespace-pre-wrap break-words" style={{ color: color.text }}>{typeof value === "string" ? value : JSON.stringify(value)}</pre>
+          <pre className="whitespace-pre-wrap" style={{ color: color.text, overflowWrap: "anywhere" }}>{typeof value === "string" ? value : JSON.stringify(value)}</pre>
         </div>)}
         {event.type === "tool_call" && <ScopedEvaluate root={root} scope="tool_action" runId={runId} eventId={event.eventId} />}
         <EvidenceExplain root={root} scope="event" runId={runId} eventId={event.eventId} />

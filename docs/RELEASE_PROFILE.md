@@ -40,10 +40,22 @@ local demonstration, not a customer data store.
 | Provider | Supported in this pilot | Outside this pilot |
 |---|---|---|
 | Anthropic | `messages.create(...)`; `messages.create(stream=True)`; `messages.stream(...)` sync/async helpers | Entry points not listed here |
-| OpenAI | `chat.completions.create(...)`; Chat stream helper; Responses `create(...)`, `parse(...)`, and new/existing-response stream helpers | `responses.with_streaming_response` raw-response manager; experimental `client.beta.responses` multi-agent resource |
+| OpenAI | `chat.completions.create(...)`; Chat `parse(...)` when present and Chat stream helper; Responses `create(...)`, `parse(...)`, and new/existing-response stream helpers | `responses.with_streaming_response` raw-response manager; experimental `client.beta.responses` multi-agent resource |
 | Google | `models.generate_content(...)`; `models.generate_content_stream(...)` | Entry points not listed here |
 
-Consume supported streams completely or close them explicitly. Dropping an
+For the OpenAI Chat, OpenAI Responses and Anthropic Messages methods
+above, `with_raw_response` preserves the native envelope. Buffered replies
+supply capture at return. For an SSE response, call the default `parse()`
+and consume or close the resulting stream. A custom parse target does not
+give Verdict a supported stream to observe. Application-specific typed
+validation after raw return remains separate from the provider outcome.
+Lazy `with_streaming_response` managers are outside this guarantee.
+
+A loop break pauses capture. Resume the same stream or close it explicitly.
+If a provider later times out, the trace keeps observed finish metadata,
+reported usage and any
+enabled text already received. It remains an error and supplies no measured
+response outcome. Dropping an
 unconsumed, unclosed stream does not guarantee trace persistence. Before a
 live demonstration, run the repository's live capture check with only the
 providers actually configured and retain its named entry-point results.

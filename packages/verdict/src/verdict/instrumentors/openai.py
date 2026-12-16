@@ -13,8 +13,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from verdict.instrumentors.base import (
+    AsyncStreamIterator,
     BaseInstrumentor,
+    StreamIterator,
     apply_routing_context,
+    buffered_output,
+    capture_stream,
     decide_persist,
     is_verdict_wrapt_wrapper,
     normalize_finish_reason,
@@ -309,28 +313,17 @@ class OpenAIInstrumentor(BaseInstrumentor):
         # OpenAI v1+ structure. Guard against double-wrapping: if a prior
         # install (or another VerdictClient) already wrapped the target, a
         # second wrap would stack and double-record every call.
-        if not _is_wrapped(mod, "Completions", "create"):
-            wrapt.wrap_function_wrapper(
-                "openai.resources.chat.completions",
-                "Completions.create",
-                self._wrap_create_sync,
-            )
-        if not _is_wrapped(mod, "AsyncCompletions", "create"):
-            wrapt.wrap_function_wrapper(
-                "openai.resources.chat.completions",
-                "AsyncCompletions.create",
-                self._wrap_create_async,
-            )
-
-        for cls_name, wrapper in (
-            ("Completions", self._wrap_stream_manager_sync),
-            ("AsyncCompletions", self._wrap_stream_manager_async),
+        for cls_name, method, wrapper in (
+            ("Completions", "create", self._wrap_create_sync),
+            ("AsyncCompletions", "create", self._wrap_create_async),
+            ("Completions", "parse", self._wrap_create_sync),
+            ("AsyncCompletions", "parse", self._wrap_create_async),
+            ("Completions", "stream", self._wrap_stream_manager_sync),
+            ("AsyncCompletions", "stream", self._wrap_stream_manager_async),
         ):
-            if _has_method(mod, cls_name, "stream") and not _is_wrapped(mod, cls_name, "stream"):
+            if _has_method(mod, cls_name, method) and not _is_wrapped(mod, cls_name, method):
                 wrapt.wrap_function_wrapper(
-                    "openai.resources.chat.completions",
-                    f"{cls_name}.stream",
-                    wrapper,
+                    "openai.resources.chat.completions", f"{cls_name}.{method}", wrapper,
                 )
 
         responses_resource = _responses_resource_module()
@@ -396,6 +389,8 @@ class OpenAIInstrumentor(BaseInstrumentor):
         for cls_name, method in (
             ("Completions", "create"),
             ("AsyncCompletions", "create"),
+            ("Completions", "parse"),
+            ("AsyncCompletions", "parse"),
             ("Completions", "stream"),
             ("AsyncCompletions", "stream"),
         ):
@@ -470,7 +465,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
                 trace.error = f"{type(e).__name__}: {e}"
                 self._safe_persist(trace)
                 raise
-            return _StreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_StreamingWrapper(stream, trace, t0, self))
 
         # Always call through; capture every error, sample successes.
         try:
@@ -481,9 +476,10 @@ class OpenAIInstrumentor(BaseInstrumentor):
             trace.error = f"{type(e).__name__}: {e}"
             self._safe_persist(trace)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
-            self._fill_output(trace, resp)
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp
@@ -509,7 +505,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
                 trace.error = f"{type(e).__name__}: {e}"
                 self._safe_persist(trace)
                 raise
-            return _AsyncStreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_AsyncStreamingWrapper(stream, trace, t0, self))
 
         try:
             resp = await wrapped(*args, **kwargs)
@@ -525,9 +521,10 @@ class OpenAIInstrumentor(BaseInstrumentor):
             trace.error = f"{type(e).__name__}: {e}"
             self._safe_persist(trace)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
-            self._fill_output(trace, resp)
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp
@@ -619,9 +616,11 @@ class OpenAIInstrumentor(BaseInstrumentor):
             return response
         self._fill_responses_input_trace(trace, attempt.request_kwargs or {})
         if streaming:
-            return _ResponsesStreamingWrapper(response, trace, t0, self)
+            return capture_stream(_ResponsesStreamingWrapper(response, trace, t0, self))
 
-        self._fill_responses_output(trace, response)
+        output = buffered_output(trace, response)
+        if output is not None:
+            self._fill_responses_output(trace, output)
         should_persist, _ = decide_persist(
             trace.error is not None,
             should_sample_trace(self, trace),
@@ -668,9 +667,11 @@ class OpenAIInstrumentor(BaseInstrumentor):
             return response
         self._fill_responses_input_trace(trace, attempt.request_kwargs or {})
         if streaming:
-            return _AsyncResponsesStreamingWrapper(response, trace, t0, self)
+            return capture_stream(_AsyncResponsesStreamingWrapper(response, trace, t0, self))
 
-        self._fill_responses_output(trace, response)
+        output = buffered_output(trace, response)
+        if output is not None:
+            self._fill_responses_output(trace, output)
         should_persist, _ = decide_persist(
             trace.error is not None,
             should_sample_trace(self, trace),
@@ -899,7 +900,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
             pass
 
 
-class _StreamingWrapper:
+class _StreamingWrapper(StreamIterator):
     """Pass-through iterator around an OpenAI chat-completions stream.
 
     Yields every upstream chunk unchanged so the caller's streaming UX is
@@ -921,29 +922,9 @@ class _StreamingWrapper:
         self._instr = instr
         self._text_chunks: list[str] = []
         self._tool_call_indexes: set[object] = set()
-        self._usage: Any = None
         self._finish_reason: str | None = None
         self._finalized = False
         self._error: str | None = None
-        self._iterator: Any = None
-        self._finalize_on_iteration = True
-
-    def __iter__(self):
-        try:
-            for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
-
-    def __next__(self):
-        if self._iterator is None:
-            self._iterator = self.__iter__()
-        return next(self._iterator)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -991,7 +972,12 @@ class _StreamingWrapper:
             usage = getattr(chunk, "usage", None)
             if usage is not None:
                 # Final usage chunk (include_usage). choices is typically [].
-                self._usage = usage
+                in_tok = getattr(usage, "prompt_tokens", None)
+                out_tok = getattr(usage, "completion_tokens", None)
+                if in_tok is not None:
+                    self._trace.input_tokens = in_tok
+                if out_tok is not None:
+                    self._trace.output_tokens = out_tok
             choices = getattr(chunk, "choices", None) or []
             if choices:
                 first = choices[0]
@@ -1030,25 +1016,17 @@ class _StreamingWrapper:
         self._trace.latency_ms = (time.perf_counter() - self._t0) * 1000.0
         if is_error:
             self._trace.error = self._error
-            self._instr._safe_persist(self._trace)
-            return
         try:
-            if self._usage is not None:
-                in_tok = getattr(self._usage, "prompt_tokens", None)
-                out_tok = getattr(self._usage, "completion_tokens", None)
-                if in_tok is not None:
-                    self._trace.input_tokens = in_tok
-                if out_tok is not None:
-                    self._trace.output_tokens = out_tok
             if self._finish_reason is not None:
                 self._trace.finish_reason = self._finish_reason
-            record_response_tool_calls(self._trace, len(self._tool_call_indexes))
+            if not is_error or self._tool_call_indexes:
+                record_response_tool_calls(self._trace, len(self._tool_call_indexes))
             self._trace.cost_usd = compute_cost_usd(
                 self._trace.response_model or self._trace.request_model,
                 self._trace.input_tokens,
                 self._trace.output_tokens,
             )
-            if self._instr.client.capture_content:
+            if self._instr.client.capture_content and (not is_error or self._text_chunks):
                 text = "".join(self._text_chunks)
                 self._trace.response_redacted = redact(
                     text,
@@ -1060,31 +1038,8 @@ class _StreamingWrapper:
         self._instr._safe_persist(self._trace)
 
 
-class _AsyncStreamingWrapper(_StreamingWrapper):
+class _AsyncStreamingWrapper(AsyncStreamIterator, _StreamingWrapper):
     """Async variant — supports `async for` and `async with`."""
-
-    def __aiter__(self):
-        if self._iterator is None:
-            self._iterator = self._async_gen()
-        return self._iterator
-
-    async def __anext__(self):
-        return await self.__aiter__().__anext__()
-
-    async def _async_gen(self):
-        try:
-            async for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except asyncio.CancelledError as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
 
     async def __aenter__(self):
         if hasattr(self._inner, "__aenter__"):
@@ -1133,7 +1088,8 @@ class _AsyncStreamingWrapper(_StreamingWrapper):
                 self._error = f"{type(exc).__name__}: {exc}"
             raise
         finally:
-            self._finalize()
+            if self._finalize_on_iteration:
+                self._finalize()
 
     async def close(self) -> None:
         """Match OpenAI AsyncStream's public close surface."""
