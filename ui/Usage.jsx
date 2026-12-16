@@ -167,7 +167,9 @@ export function DayAiExplanation({ root, day }) {
       <button type="button" className="border px-3 py-2" disabled={!access || busy} onClick={async () => { const data = await post("/api/usage/explain/preview", { day, provider }); if (data) { setPreview(data); setApproved(false); setResult(data.savedResult || null); } }}>Preview AI context</button>
     </div>
     {preview && <div className="border p-3 mt-3" style={{ borderColor: C.border }}>
-      <div>{preview.plannedCalls === 1 ? "One optional call" : "No usable token total for an AI explanation"} · {preview.provider}/{preview.model}</div>
+      <div>{preview.plannedCalls === 1 ? "One optional call"
+        : preview.evidencePreview?.sourcePartial ? "Local history is incomplete. Check Data Sources before requesting an explanation."
+        : "Insufficient evidence for an AI explanation"} · {preview.provider}/{preview.model}</div>
       <div style={{ color: C.sub }}>Destination: {preview.destination}. Static list-price bound: {price(preview.upperStaticListPriceUsd)}; actual billing may differ.</div>
       <label>Maximum approved static estimate (USD)<input className="block border p-2 mt-1 w-32 bg-transparent" type="number" min="0.001" max="100" step="0.001" value={estimateLimit} onChange={(event) => setEstimateLimit(event.target.value)} /></label>
       <details className="mt-2"><summary className="cursor-pointer">Review exact messages and metrics</summary><pre className="whitespace-pre-wrap break-words max-h-72 overflow-auto mt-2 text-xs">{JSON.stringify(preview.messages, null, 2)}</pre></details>
@@ -389,7 +391,7 @@ export function Usage({ url, onOpenRun, compact = false, home = false, modelCall
       {data.selectionReason === "ambiguous_source" && <p role="status" className="text-sm mt-3" style={{ color: C.amber }}>This session ID appears in more than one agent source. Select the source-specific session above.</p>}
       {session && <div ref={selectedSessionRef} tabIndex={-1} className="mt-6 border-t pt-5" style={{ borderColor: C.border, scrollMarginTop: 24 }}>
         <div className="flex flex-wrap justify-between gap-3"><div><div className="font-semibold">Selected session</div>
-          <div className="text-xs mt-1" style={{ color: C.sub }}>Full 30-day window: {count(session.totalTokens)} reported tokens across {session.turnCount} turns · {price(session.listPriceUsd)} estimated list price ({coverage(session.pricedTurns, session.turnCount)} priced)</div></div>
+          <div className="text-xs mt-1" style={{ color: C.sub }}>Recorded in the 30-day window · {count(session.totalTokens)} reported tokens across {session.turnCount} turns · {price(session.listPriceUsd)} estimated list price ({coverage(session.pricedTurns, session.turnCount)} priced)</div></div>
           <button type="button" onClick={() => setAnalyzing((value) => !value)} className="border px-3 py-2 text-sm" style={{ borderColor: C.green, color: C.green }}>{analyzing ? "Hide analysis" : "Analyze session"}</button></div>
         {analyzing && <SessionExplanation session={session} selectedDay={data.selectedDay} dayTotal={chosenDay?.totalTokens} onOpenRun={onOpenRun} />}
         <div className="font-semibold text-sm mt-5">Largest turns</div>
