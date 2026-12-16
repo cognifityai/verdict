@@ -14,6 +14,13 @@ The dashboard includes guided Home and setup, worker status, source and agent gr
 
 *Home in a synthetic local demo; counts and findings are illustrative.*
 
+**Try Verdict without importing your history.** Follow the
+[synthetic local demo](docs/AGENT_PROFILER.md#synthetic-local-demo)
+to generate a fresh sample store with `examples/agent_profiler_demo.py` from
+an editable checkout. The generator is not included in the wheel. Start
+`verdict-dashboard` with that store and `--synthetic-demo`. The flag only
+labels the data as synthetic. It does not create or populate a store.
+
 ## What you can do
 
 | Workflow | Evidence and result |
@@ -124,7 +131,7 @@ Start the local dashboard against the same store:
 .venv/bin/verdict-dashboard --storage sqlite:///./verdict.db --host 127.0.0.1
 ```
 
-Open **Home** for a source-aware next step, recorded issues, and token usage. **Monitoring** leads to suggested setup, worker and issue status, source and agent groups, and model-call drift setup. **Investigation** opens linked run and event evidence. Groups includes bounded execution-status, tool-outcome, and explicitly application-reported boolean outcome previews, plus provider and model fields when genuine calls were captured. Outcome previews keep missing and conflicting reports visible and link recorded failures to runs. Recorded issues can be acknowledged or dismissed after inspecting their evidence. Saved change notes remain read-only; Verdict does not calculate whether an intended change improved results. These previews are descriptive, not statistical alerts or proof of task success. The model-call comparison separately previews eligible provider calls and cohort readiness before activation. **Evaluate** and **Report** remain available in the sidebar. No provider key is needed to capture and analyze local evidence. A [fully synthetic demo](docs/AGENT_PROFILER.md#synthetic-local-demo) exercises that path.
+Open **Home** for a source-aware next step, recorded issues, and token usage. **Monitoring** leads to suggested setup, worker and issue status, source and agent groups, and model-call drift setup. **Investigation** opens linked run and event evidence. Groups includes bounded execution-status, tool-outcome, and explicitly application-reported boolean outcome previews, plus provider and model fields when genuine calls were captured. Outcome previews keep missing and conflicting reports visible and link recorded failures to runs. Recorded issues can be acknowledged or dismissed after inspecting their evidence. Saved change notes remain read-only; Verdict does not calculate whether an intended change improved results. These previews are descriptive, not statistical alerts or proof of task success. The model-call comparison separately previews eligible provider calls and cohort readiness before activation. **Evaluate** and **Report** remain available in the sidebar. No provider key is needed to capture and analyze local evidence.
 
 ## Production deployment
 
