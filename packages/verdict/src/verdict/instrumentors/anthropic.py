@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from verdict.instrumentors.base import (
     BaseInstrumentor,
     apply_routing_context,
+    buffered_output,
+    capture_stream,
     decide_persist,
     is_verdict_wrapt_wrapper,
     normalize_finish_reason,
@@ -283,7 +285,7 @@ class AnthropicInstrumentor(BaseInstrumentor):
                 self._persist_error(trace, t0, e, stream_completion="error")
                 raise
             self._fill_input_trace(trace, trace_kwargs)
-            return _StreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_StreamingWrapper(stream, trace, t0, self))
 
         # Always call through; capture every error, sample successes.
         try:
@@ -292,10 +294,11 @@ class AnthropicInstrumentor(BaseInstrumentor):
             self._fill_input_trace(trace, trace_kwargs)
             self._persist_error(trace, t0, e)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
             self._fill_input_trace(trace, trace_kwargs)
-            self._fill_output(trace, resp)
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp
@@ -319,7 +322,7 @@ class AnthropicInstrumentor(BaseInstrumentor):
                 self._persist_error(trace, t0, e, stream_completion="error")
                 raise
             self._fill_input_trace(trace, trace_kwargs)
-            return _AsyncStreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_AsyncStreamingWrapper(stream, trace, t0, self))
 
         try:
             resp = await wrapped(*args, **call_kwargs)
@@ -331,10 +334,11 @@ class AnthropicInstrumentor(BaseInstrumentor):
             self._fill_input_trace(trace, trace_kwargs)
             self._persist_error(trace, t0, e)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
             self._fill_input_trace(trace, trace_kwargs)
-            self._fill_output(trace, resp)
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp

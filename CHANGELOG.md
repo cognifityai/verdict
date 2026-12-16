@@ -8,6 +8,10 @@ the product is refined.
 
 ### Changed
 
+- Capture enabled answer text, tool counts and reported usage for buffered
+  and default-parsed streaming raw responses from OpenAI Chat, OpenAI
+  Responses and Anthropic Messages. Capture typed Chat parses where available.
+
 - Local history reports a source conflict when two owners claim the same
   linked Claude trace. The original evidence and links remain intact.
   Usage treats pending and rejected histories as gaps in the displayed window.

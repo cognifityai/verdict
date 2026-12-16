@@ -967,6 +967,14 @@ responses, in addition to the earlier Chat/Google paths. OpenAI's
 `responses.with_streaming_response` raw-response manager and the separate
 experimental `client.beta.responses` multi-agent resource are not instrumented.
 
+With `with_raw_response`, the SDK still owns the public parse cache and
+typed validation. Verdict reads a buffered model using the SDK's internal
+conversion and records an undecodable reply as a provider error without
+saving its malformed body. For raw streams, use the default `parse()` result
+and exhaust or close it before shutting down Verdict. Pass the provider's
+usage option when required. A provider that never sends usage leaves token
+counts unknown. This capture cannot recover missing historical evidence.
+
 ### Verify capture on your own SDK versions (recommended before you trust it)
 
 Capture is the load-bearing piece, and provider SDK internals drift. Prove it on
