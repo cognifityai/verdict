@@ -152,7 +152,7 @@ def test_new_manifests_carry_the_current_contract_through_json() -> None:
     assert monitor_requires_rebootstrap(policy, restored) is False
 
 
-@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("version", [0, 1, 2])
 def test_earlier_metric_contracts_remain_readable_and_require_rebootstrap(version) -> None:
     policy, manifest, comparison = _snapshot()
     payload = json.loads(monitor_snapshot_to_json(manifest, comparison))
@@ -166,7 +166,7 @@ def test_earlier_metric_contracts_remain_readable_and_require_rebootstrap(versio
     assert monitor_requires_rebootstrap(policy, legacy) is True
 
 
-@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("version", [0, 1, 2])
 def test_worker_refuses_to_advance_a_legacy_reference(version) -> None:
     policy, manifest, comparison = _snapshot()
     legacy = replace(manifest, metric_contract_version=version)
@@ -186,7 +186,7 @@ def test_unknown_contract_version_is_rejected() -> None:
         replace(manifest, metric_contract_version=METRIC_CONTRACT_VERSION + 1)
 
 
-@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("version", [0, 1, 2])
 def test_direct_planner_refuses_to_extend_a_legacy_reference(version) -> None:
     """A successor must not pair an earlier reference with current measurements."""
     policy, manifest, _comparison = _snapshot()
@@ -226,3 +226,33 @@ def test_preview_tolerates_a_malformed_tool_call_count_tag(tmp_path) -> None:
 
     response = asyncio.run(preview())
     assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("reason,stream", [
+    (None, None), ("unknown", None), ("failed", None), ("cancelled", None),
+    ("canceled", None), ("queued", None), ("in_progress", None), ("pause_turn", None),
+    ("incomplete", None), ("max_output_tokens", None), ("length", None),
+    ("FinishReason.MAX_TOKENS", None), ("content_filter", None), ("timed_out", None),
+    ("stop", "partial"), ("end_turn", "error"), ("completed", "aborted"),
+])
+@pytest.mark.parametrize("response,count", [("", "0"), ("I can't help with this", "0"), ("", "1")])
+def test_without_terminal_evidence_only_operational_metrics_remain(reason, stream, response, count):
+    tags = {CALLS: count}
+    if stream:
+        tags["verdict.stream_completion"] = stream
+    [unit] = trace_monitor_units([_trace(0, response_redacted=response,
+                                        finish_reason=reason, tags=tags)])
+    assert unit.metrics == {"provider_error": False}
+
+
+@pytest.mark.parametrize("reason,response,count,blank", [
+    ("stop", " ", "0", True), ("end_turn", "yes", "0", False),
+    ("stop_sequence", "yes", "0", False), ("completed", "", "1", False),
+    ("FinishReason.STOP", "text", "0", False), ("tool_use", "", "1", False),
+    ("refusal", "I can't help with that.", "0", False),
+])
+def test_terminal_content_has_known_denominators(reason, response, count, blank):
+    [unit] = trace_monitor_units([_trace(0, response_redacted=response, finish_reason=reason,
+                                        tags={CALLS: count, "verdict.stream_completion": "complete"})])
+    assert unit.metrics["response_empty"] is blank
+    assert "refusal_signature" in unit.metrics

@@ -865,7 +865,8 @@ def test_live_postgres_adds_progress_column_to_pre_progress_schema():
             connection.execute("ALTER TABLE agent_turns DROP COLUMN progress_redacted")
             connection.execute(
                 "DELETE FROM verdict_schema_migrations "
-                "WHERE name IN ('schema_2026_11_02_turn_progress','schema_trace_evaluation_evidence_v2')"
+                "WHERE name IN ('schema_2026_11_02_turn_progress','schema_trace_evaluation_evidence_v2',"
+                "'schema_trace_response_eligibility_v3')"
             )
 
         reopened = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)

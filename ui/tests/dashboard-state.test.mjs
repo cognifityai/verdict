@@ -9301,3 +9301,23 @@ test("refreshing matching Calls hides deleted evidence while retaining the searc
   assert.equal(findAll(refreshed, (n) => n.type === "input")[0].props.value, "harbor");
   assert.doesNotMatch(textOf(refreshed), /harbor sample/);
 });
+
+test("partial responses stay readable without measured content or an empty-reply claim", async () => {
+  const ui = await loadUiModule();
+  const sample = { trace_id: "sail", provider: "openai", request_model: "test",
+    started_at: "2026-08-12T00:00:00Z", prompt_redacted: "Name a wind.",
+    response_redacted: "A trade", responseComplete: false, finish_reason: "in_progress",
+    deterministicFacts: { judgeEligible: false, notEvaluableReason: "response_incomplete",
+      promptPresent: true, responsePresent: true, responseCharacters: 7 } };
+  const detail = (s) => render(ui.TraceDetail, createHooks(), { s, onClose() {} });
+  const tree = detail(sample);
+  assert.match(textOf(tree), /A trade/);
+  assert.match(textOf(tree), /Excluded from response metrics/);
+  assert.equal(findAll(tree, (node) => node.props.label === "Refusal signature").length, 0);
+  assert.equal(findAll(tree, (node) => node.props.label === "Response length").length, 0);
+  assert.doesNotMatch(textOf(detail({ ...sample, response_redacted: "" })), /Captured response was empty/);
+  const tool = detail({ ...sample, responseComplete: true, responseHasToolCalls: true,
+    finish_reason: "completed", response_redacted: "" });
+  assert.match(textOf(tool), /returned tool calls without assistant text/);
+  assert.doesNotMatch(textOf(tool), /Captured response was empty/);
+});

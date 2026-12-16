@@ -417,6 +417,8 @@ class GoogleInstrumentor(BaseInstrumentor):
                 text = getattr(resp, "text", "") or ""
                 if not text and candidates:
                     text = _genai_candidate_text(candidates[0])
+                    if text is None:
+                        return
                 trace.response_redacted = redact(
                     text,
                     mode=self.client.redaction_mode,  # type: ignore[arg-type]
@@ -521,7 +523,7 @@ class _StreamingWrapper:
                 txt = getattr(chunk, "text", None)
                 if not txt and candidates:
                     txt = _genai_candidate_text(candidates[0])
-                if txt:
+                if isinstance(txt, str):
                     self._text_chunks.append(txt)
         except Exception:
             pass
@@ -745,14 +747,17 @@ def _genai_candidate_parts(candidate: Any) -> list[Any]:
     return list(getattr(getattr(candidate, "content", None), "parts", None) or [])
 
 
-def _genai_candidate_text(candidate: Any) -> str:
-    """Answer text of one candidate; tool calls and thoughts are not text."""
-    return "\n".join(
+def _genai_candidate_text(candidate: Any) -> str | None:
+    """An explicit empty answer or tool call is distinct from missing parts."""
+    texts = [
         text
         for part in _genai_candidate_parts(candidate)
         if getattr(part, "thought", None) is not True
-        and isinstance(text := getattr(part, "text", None), str) and text
-    )
+        and isinstance(text := getattr(part, "text", None), str)
+    ]
+    if not texts and not _genai_function_call_count(candidate):
+        return None
+    return "\n".join(text for text in texts if text)
 
 
 def _genai_function_call_count(candidate: Any) -> int:
