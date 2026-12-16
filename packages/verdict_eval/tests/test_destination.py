@@ -68,8 +68,9 @@ def test_wire_equivalence_and_no_redirect(adapter, monkeypatch):
             monkeypatch.setattr(transport, "_transport", http.MockTransport(respond))
             monkeypatch.setattr(transport, "_mounts", {})
             fingerprints.append(identity(client)["evaluator_fingerprint"])
-            with pytest.raises(sdk.APIStatusError):
+            with pytest.raises(RuntimeError, match="HTTP 307") as error:
                 client.complete(CompletionRequest("model", [{"role": "user", "content": "test"}]))
+            assert error.value.status_code == 307
     assert len(requests) == len(fingerprints)
     assert requests[0] == requests[1]
     assert fingerprints[0] == fingerprints[1]
@@ -151,3 +152,40 @@ def test_google_preview_and_sdk_resolve_the_same_custom_destination(monkeypatch)
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     with pytest.raises(ValueError, match="destination"):
         GoogleAdapter(api_key="synthetic")
+
+
+@pytest.mark.parametrize("route", [
+    "https://gateway.invalid/token/SECRET_ROUTE",
+    "https://gateway.invalid/api_key=SECRET_ROUTE",
+    "https://gateway.invalid/%73k-proj-" + "w" * 24,
+    "https://sk-proj-" + "w" * 24 + ".invalid",
+    "https://gateway.invalid/%2574oken%252fSECRET_ROUTE",
+])
+def test_secrets_in_a_host_or_path_are_rejected_before_client_creation(adapter, route, caplog):
+    with pytest.raises(ValueError, match="destination") as exc:
+        adapter(api_key="synthetic", base_url=route)
+    assert "SECRET_ROUTE" not in str(exc.value) + caplog.text
+    assert "w" * 24 not in str(exc.value) + caplog.text
+
+
+def test_custom_gateway_error_does_not_repeat_the_request_path(adapter, monkeypatch):
+    sdk = pytest.importorskip(adapter.name)
+    http = getattr(sdk._base_client, "httpx2", None) or sdk._base_client.httpx
+    client = adapter(api_key="synthetic", base_url="https://gateway.invalid/private-route",
+                     max_retries=1, sdk_max_retries=0)
+    requests = []
+
+    def missing(request):
+        requests.append(request.url.path)
+        return http.Response(404, json={"error": {"message": "Missing " + request.url.path,
+                                                  "type": "not_found_error"}})
+
+    with client._client:
+        transport = client._client._client
+        monkeypatch.setattr(transport, "_transport", http.MockTransport(missing))
+        monkeypatch.setattr(transport, "_mounts", {})
+        with pytest.raises(RuntimeError, match="HTTP 404") as exc:
+            client.complete(CompletionRequest("model", [{"role": "user", "content": "test"}]))
+        assert len(requests) == 1
+        assert "private-route" not in str(exc.value)
+        assert exc.value.status_code == 404

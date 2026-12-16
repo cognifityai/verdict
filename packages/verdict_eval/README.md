@@ -79,7 +79,11 @@ OpenAI, Anthropic and Gemini judge adapters accept an optional keyword-only
 `base_url`. It takes precedence over `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`
 or `GOOGLE_GEMINI_BASE_URL`. Each client pins its base at construction.
 Use an absolute HTTP(S) URL without credentials, a query or a fragment.
-Redirects are disabled. Gemini judging needs a Google SDK with HTTP client
+Never put secrets in hostnames or paths. Known credential patterns are rejected,
+but an arbitrary service label can still appear in third-party HTTP logs.
+Custom endpoint request errors retain the HTTP status when known and omit
+the upstream message. Treat adapter internals as private. Construct a new
+adapter when changing a destination. Redirects are disabled. Gemini judging needs a Google SDK with HTTP client
 options for redirect control. Vertex AI routing is unsupported.
 
 A custom judge provider must expose a fixed `base_url` or a trusted
