@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import abc
+import inspect
 import logging
 import time
-from typing import TYPE_CHECKING
+from datetime import datetime, timezone
+from functools import wraps
+from typing import TYPE_CHECKING, Any
 
 from verdict.redaction import sanitize_error_text, sanitize_trace
 from verdict.schema import Trace
@@ -183,6 +186,72 @@ def safe_persist_trace(client: VerdictClient, trace: Trace) -> None:
             (time.perf_counter() - started) * 1000.0,
             failed=failed,
         )
+
+
+def _native_envelope(value: Any) -> bool:
+    return (type(value).__module__.startswith(("openai.", "anthropic."))
+            and callable(getattr(value, "_parse", None))
+            and hasattr(value, "http_response"))
+
+
+def buffered_output(trace: Trace, response: Any) -> Any:
+    """Observe a buffered SDK model without invoking the caller's post-parser."""
+    if not _native_envelope(response):
+        return response
+    trace.ended_at = datetime.now(timezone.utc)
+    # A lazy response belongs to its reader. Never call read() on its behalf.
+    if not response.http_response.is_stream_consumed:
+        return None
+    try:
+        # Both SDKs populate the public cache and run typed validators in
+        # parse(), outside this synchronous, per-response conversion.
+        return response._parse()
+    except Exception:
+        # Preserve the native exception for the application's own parse().
+        trace.error = "SDK response decoding failed"
+        return None
+
+
+def capture_stream(owner: Any) -> Any:
+    """Keep the native raw envelope and let its cache own one captured stream."""
+    raw = owner._inner
+    if not _native_envelope(raw):
+        return owner
+    parse = raw._parse
+
+    @wraps(parse)
+    def parse_stream(*args, **kwargs):
+        if kwargs.get("to") is not None:
+            return parse(*args, **kwargs)
+        try:
+            owner._inner = parse(*args, **kwargs)
+        except Exception:
+            owner._error = "SDK stream decoding failed"
+            owner._finalize()
+            raise
+        return owner
+
+    raw._parse = parse_stream
+    # Some native envelopes also permit close before parsing or exhaustion.
+    close = getattr(raw, "close", None)
+    if close is not None:
+        if inspect.iscoroutinefunction(close):
+            @wraps(close)
+            async def finish_async(*args, **kwargs):
+                try:
+                    return await close(*args, **kwargs)
+                finally:
+                    owner._finalize()
+            raw.close = finish_async
+        else:
+            @wraps(close)
+            def finish(*args, **kwargs):
+                try:
+                    return close(*args, **kwargs)
+                finally:
+                    owner._finalize()
+            raw.close = finish
+    return raw
 
 
 def normalize_finish_reason(raw: object) -> str | None:

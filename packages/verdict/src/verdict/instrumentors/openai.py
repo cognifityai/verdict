@@ -15,6 +15,8 @@ from typing import Any
 from verdict.instrumentors.base import (
     BaseInstrumentor,
     apply_routing_context,
+    buffered_output,
+    capture_stream,
     decide_persist,
     is_verdict_wrapt_wrapper,
     normalize_finish_reason,
@@ -309,28 +311,17 @@ class OpenAIInstrumentor(BaseInstrumentor):
         # OpenAI v1+ structure. Guard against double-wrapping: if a prior
         # install (or another VerdictClient) already wrapped the target, a
         # second wrap would stack and double-record every call.
-        if not _is_wrapped(mod, "Completions", "create"):
-            wrapt.wrap_function_wrapper(
-                "openai.resources.chat.completions",
-                "Completions.create",
-                self._wrap_create_sync,
-            )
-        if not _is_wrapped(mod, "AsyncCompletions", "create"):
-            wrapt.wrap_function_wrapper(
-                "openai.resources.chat.completions",
-                "AsyncCompletions.create",
-                self._wrap_create_async,
-            )
-
-        for cls_name, wrapper in (
-            ("Completions", self._wrap_stream_manager_sync),
-            ("AsyncCompletions", self._wrap_stream_manager_async),
+        for cls_name, method, wrapper in (
+            ("Completions", "create", self._wrap_create_sync),
+            ("AsyncCompletions", "create", self._wrap_create_async),
+            ("Completions", "parse", self._wrap_create_sync),
+            ("AsyncCompletions", "parse", self._wrap_create_async),
+            ("Completions", "stream", self._wrap_stream_manager_sync),
+            ("AsyncCompletions", "stream", self._wrap_stream_manager_async),
         ):
-            if _has_method(mod, cls_name, "stream") and not _is_wrapped(mod, cls_name, "stream"):
+            if _has_method(mod, cls_name, method) and not _is_wrapped(mod, cls_name, method):
                 wrapt.wrap_function_wrapper(
-                    "openai.resources.chat.completions",
-                    f"{cls_name}.stream",
-                    wrapper,
+                    "openai.resources.chat.completions", f"{cls_name}.{method}", wrapper,
                 )
 
         responses_resource = _responses_resource_module()
@@ -396,6 +387,8 @@ class OpenAIInstrumentor(BaseInstrumentor):
         for cls_name, method in (
             ("Completions", "create"),
             ("AsyncCompletions", "create"),
+            ("Completions", "parse"),
+            ("AsyncCompletions", "parse"),
             ("Completions", "stream"),
             ("AsyncCompletions", "stream"),
         ):
@@ -470,7 +463,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
                 trace.error = f"{type(e).__name__}: {e}"
                 self._safe_persist(trace)
                 raise
-            return _StreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_StreamingWrapper(stream, trace, t0, self))
 
         # Always call through; capture every error, sample successes.
         try:
@@ -481,9 +474,10 @@ class OpenAIInstrumentor(BaseInstrumentor):
             trace.error = f"{type(e).__name__}: {e}"
             self._safe_persist(trace)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
-            self._fill_output(trace, resp)
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp
@@ -509,7 +503,7 @@ class OpenAIInstrumentor(BaseInstrumentor):
                 trace.error = f"{type(e).__name__}: {e}"
                 self._safe_persist(trace)
                 raise
-            return _AsyncStreamingWrapper(stream, trace, t0, self)
+            return capture_stream(_AsyncStreamingWrapper(stream, trace, t0, self))
 
         try:
             resp = await wrapped(*args, **kwargs)
@@ -525,9 +519,10 @@ class OpenAIInstrumentor(BaseInstrumentor):
             trace.error = f"{type(e).__name__}: {e}"
             self._safe_persist(trace)
             raise
-        should_persist, _is_error = decide_persist(False, should_sample_trace(self, trace))
-        if should_persist:
-            self._fill_output(trace, resp)
+        output = buffered_output(trace, resp)
+        if trace.error is not None or should_sample_trace(self, trace):
+            if output is not None:
+                self._fill_output(trace, output)
             trace.latency_ms = (time.perf_counter() - t0) * 1000.0
             self._safe_persist(trace)
         return resp
@@ -619,9 +614,11 @@ class OpenAIInstrumentor(BaseInstrumentor):
             return response
         self._fill_responses_input_trace(trace, attempt.request_kwargs or {})
         if streaming:
-            return _ResponsesStreamingWrapper(response, trace, t0, self)
+            return capture_stream(_ResponsesStreamingWrapper(response, trace, t0, self))
 
-        self._fill_responses_output(trace, response)
+        output = buffered_output(trace, response)
+        if output is not None:
+            self._fill_responses_output(trace, output)
         should_persist, _ = decide_persist(
             trace.error is not None,
             should_sample_trace(self, trace),
@@ -668,9 +665,11 @@ class OpenAIInstrumentor(BaseInstrumentor):
             return response
         self._fill_responses_input_trace(trace, attempt.request_kwargs or {})
         if streaming:
-            return _AsyncResponsesStreamingWrapper(response, trace, t0, self)
+            return capture_stream(_AsyncResponsesStreamingWrapper(response, trace, t0, self))
 
-        self._fill_responses_output(trace, response)
+        output = buffered_output(trace, response)
+        if output is not None:
+            self._fill_responses_output(trace, output)
         should_persist, _ = decide_persist(
             trace.error is not None,
             should_sample_trace(self, trace),
