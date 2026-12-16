@@ -462,3 +462,18 @@ test("a stored earlier response contract cannot be activated or described by cur
   assert.match(html, /Rebuild the reference with current definitions/);
   assert.match(html, /Blank reply rate/);
 });
+
+test("a frozen open bucket cannot collect more calls or await more judgments", async () => {
+  for (const pending of [[], ["b"]]) {
+    const active = { state: "requires_rebootstrap", policyState: "active",
+      policy: { prospective_target: 1, grouping_mode: "none" },
+      snapshot: { manifest: { prospective_open: true, reference_unit_ids: ["a"],
+        current_unit_ids: ["b"], pending_evaluator_units: pending },
+        comparison: { status: "insufficient", metrics: [], metric_coverage: [], groups: [] } } };
+    const html = await render(`React.createElement(Monitor, {
+      configUrl: "/api/config", view: "history", initialState: { active: ${JSON.stringify(active)} }
+    })`);
+    assert.match(html, /Re-bootstrap required/);
+    assert.doesNotMatch(html, /still collecting|is collecting|ACTIVE PROSPECTIVE MONITOR|Run the selected evaluator|Membership is fixed/);
+  }
+});
