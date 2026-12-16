@@ -237,7 +237,12 @@ complete missing evidence only when the old and new histories are fully
 captured and their retained facts remain compatible. A shortened or
 conflicting source leaves the prior canonical run and dated window intact and
 reports `local_source_conflict`; a failed window write rolls back the entire
-capture. An unfinished
+capture. A Claude history can reuse the same root event ID across sessions. If the
+linked trace already belongs to another session, run or tenant, capture
+reports `local_source_conflict` and keeps the first owner. The stored ID
+cannot distinguish a copied response from a separate call in this case.
+Counts remain lower bounds until the conflict is resolved.
+An unfinished
 final JSONL line marks the current run and last parsed turn partial for
 analysis, recommendations, turn review, and optional AI previews. The affected
 last turn is withheld from Agent Turn judging, including a pending save, and an
