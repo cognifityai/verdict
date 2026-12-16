@@ -330,3 +330,33 @@ def test_async_never_iterated_garbage_collection_is_not_a_finalization_contract(
     gc.collect()
 
     assert instrumentor.persisted == []
+
+
+@pytest.mark.parametrize("wrapper_type", SYNC_WRAPPERS)
+def test_break_and_resume_one_cursor_until_exhaustion(wrapper_type):
+    chunks = [SimpleNamespace(), SimpleNamespace()]
+    stream, recorder = _wrapper(wrapper_type, SyncStream(chunks))
+    for item in stream:
+        assert item is chunks[0]
+        break
+    assert not recorder.persisted
+    assert list(stream) == chunks[1:]
+    assert not list(stream)
+    stream.close()
+    assert len(recorder.persisted) == 1
+
+
+@pytest.mark.parametrize("wrapper_type", ASYNC_WRAPPERS)
+async def test_async_break_and_resume_one_cursor_until_exhaustion(wrapper_type):
+    chunks = [SimpleNamespace(), SimpleNamespace()]
+    stream, recorder = _wrapper(wrapper_type, AsyncStream(chunks))
+    async for item in stream:
+        assert item is chunks[0]
+        break
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not recorder.persisted
+    assert [item async for item in stream] == chunks[1:]
+    assert not [item async for item in stream]
+    await stream.aclose()
+    assert len(recorder.persisted) == 1

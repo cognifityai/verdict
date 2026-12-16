@@ -21,7 +21,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from verdict.instrumentors.base import (
+    AsyncStreamIterator,
     BaseInstrumentor,
+    StreamIterator,
     apply_routing_context,
     buffered_output,
     capture_stream,
@@ -630,7 +632,7 @@ class _AsyncMessageStreamManagerWrapper:
             self._stream = None
 
 
-class _StreamingWrapper:
+class _StreamingWrapper(StreamIterator):
     """Pass-through iterator wrapper around an Anthropic streaming response.
 
     Yields each upstream event unchanged so the caller's streaming UX is
@@ -664,28 +666,7 @@ class _StreamingWrapper:
         self._saw_message_stop = False
         self._finalized = False
         self._error: str | None = None
-        self._iterator: Any = None
         self._text_stream_iterator: Any = None
-
-    def __iter__(self):
-        try:
-            for event in self._inner:
-                self._on_event(event)
-                yield event
-        except Exception as e:
-            # A stream that fails mid-iteration is an error, not a truncated
-            # success. Record it (leaving finish_reason as None) before the
-            # finally finalizes, then re-raise so the caller still sees it.
-            self._set_error(e)
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
-
-    def __next__(self):
-        if self._iterator is None:
-            self._iterator = self.__iter__()
-        return next(self._iterator)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -730,7 +711,7 @@ class _StreamingWrapper:
             if self._finalize_on_iteration:
                 self._finalize()
 
-    def _on_event(self, event: Any) -> None:
+    def _on_chunk(self, event: Any) -> None:
         try:
             etype = getattr(event, "type", "")
             if etype == "content_block_delta":
@@ -799,25 +780,21 @@ class _StreamingWrapper:
         self._trace.ended_at = datetime.now(timezone.utc)
         self._trace.latency_ms = (time.perf_counter() - self._t0) * 1000.0
         if is_error:
-            # Failed stream: record the error, leave finish_reason as None.
             self._trace.error = self._error
-            self._trace.tags = {
-                **self._trace.tags,
-                "verdict.stream_completion": "error",
-            }
-            self._instr._safe_persist(self._trace)
-            return
         try:
             if self._input_tokens is not None:
                 self._trace.input_tokens = self._input_tokens
             if self._output_tokens is not None:
                 self._trace.output_tokens = self._output_tokens
-            if self._stop_reason is not None:
+            if self._stop_reason is not None and not is_error:
                 self._trace.finish_reason = self._stop_reason
-            record_response_tool_calls(self._trace, self._tool_use_blocks)
+            if not is_error or self._tool_use_blocks:
+                record_response_tool_calls(self._trace, self._tool_use_blocks)
             self._trace.tags = {
                 **self._trace.tags,
-                "verdict.stream_completion": ("complete" if self._saw_message_stop else "partial"),
+                "verdict.stream_completion": (
+                    "error" if is_error else "complete" if self._saw_message_stop else "partial"
+                ),
             }
             self._trace.cost_usd = compute_cost_usd(
                 self._trace.response_model or self._trace.request_model,
@@ -830,7 +807,7 @@ class _StreamingWrapper:
                 self._cache_write_tokens,
                 self._cache_write_1h_tokens,
             )
-            if self._instr.client.capture_content:
+            if self._instr.client.capture_content and (not is_error or self._text_chunks):
                 text = "".join(self._text_chunks)
                 self._trace.response_redacted = redact(
                     text,
@@ -873,34 +850,8 @@ class _MessageStreamingWrapper(_StreamingWrapper):
         return self._inner.get_final_text()
 
 
-class _AsyncStreamingWrapper(_StreamingWrapper):
+class _AsyncStreamingWrapper(AsyncStreamIterator, _StreamingWrapper):
     """Async variant — supports `async for` and `async with`."""
-
-    def __aiter__(self):
-        return self._async_gen()
-
-    async def __anext__(self):
-        async_iterator = getattr(self, "_async_iterator", None)
-        if async_iterator is None:
-            async_iterator = self._async_gen()
-            self._async_iterator = async_iterator
-        return await anext(async_iterator)
-
-    async def _async_gen(self):
-        try:
-            async for event in self._inner:
-                self._on_event(event)
-                yield event
-        except asyncio.CancelledError as e:
-            self._set_error(e)
-            raise
-        except Exception as e:
-            # Failed mid-stream: record as an error, not a truncated success.
-            self._set_error(e)
-            raise
-        finally:
-            if self._finalize_on_iteration:
-                self._finalize()
 
     async def __aenter__(self):
         if hasattr(self._inner, "__aenter__"):
