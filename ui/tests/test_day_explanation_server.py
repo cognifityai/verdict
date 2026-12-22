@@ -48,6 +48,7 @@ def _seed(path, *, tenant="local", total=900, source_kind="synthetic-codex", mod
 
 class RecordingProvider:
     name = "anthropic"
+    base_url = "https://api.anthropic.com"
 
     def __init__(self, response="Session 1 contributed most of the reported tokens."):
         self.calls = 0
@@ -87,6 +88,12 @@ def test_day_explanation_preview_and_run_are_bounded_replay_safe_and_tenant_scop
     assert provider.calls == 0
     approved = {**config, "planFingerprint": preview["planFingerprint"],
                 "maxEstimatedUsd": preview["upperStaticListPriceUsd"]}
+    changed = RecordingProvider()
+    changed.base_url = "https://changed.invalid/"
+    with pytest.raises(ValueError, match="provider changed"):
+        run_day_explanation(url, tenant="local", config=approved,
+                            confirm_external_egress=True, provider_adapter=changed)
+    assert changed.calls == 0
     result = run_day_explanation(url, tenant="local", config=approved,
                                  confirm_external_egress=True, provider_adapter=provider)
     assert result["status"] == "completed"

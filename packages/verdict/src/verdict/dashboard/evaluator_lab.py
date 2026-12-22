@@ -27,6 +27,7 @@ from verdict.agent_judgment import (
     turn_evidence_fingerprint,
     turn_evidence_reason,
 )
+from verdict.judge_destination import ENDPOINT_ENV, endpoint_digest, resolve_endpoint
 from verdict.monitor_inputs import LOCAL_TENANT
 from verdict.pricing import PRICING_LAST_VERIFIED, compute_cost_usd, compute_exact_list_price_usd
 from verdict.redaction import redact_structure
@@ -41,32 +42,32 @@ _PROVIDER_KEYS = {
     "google": "GOOGLE_API_KEY",
     "jev": "TYPESAFE_API_KEY",
 }
-_PROVIDER_ENDPOINT_ENV = {"openai": "OPENAI_BASE_URL", "anthropic": "ANTHROPIC_BASE_URL"}
-_DEFAULT_ENDPOINT = {
-    "anthropic": "https://api.anthropic.com",
-    "openai": "https://api.openai.com/v1",
-    "google": "https://generativelanguage.googleapis.com",
-}
 _MAX_EVALUATION_TRACES = 10_000
 _EVALUATION_LOCK = threading.Lock()
 
 
 def _uses_public_list_price(provider: str) -> bool:
-    endpoint_key = _PROVIDER_ENDPOINT_ENV.get(provider)
+    endpoint_key = ENDPOINT_ENV.get(provider)
     return provider != "jev" and not (endpoint_key and os.environ.get(endpoint_key))
 
 
-def _destination(provider: str, identity: dict[str, Any]) -> tuple[str, str]:
-    raw = (identity["evaluator_config"]["base_url"] if provider == "jev" else
-           os.environ.get(_PROVIDER_ENDPOINT_ENV.get(provider, ""), "")
-           or _DEFAULT_ENDPOINT[provider])
-    parsed = urlsplit(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("invalid judge destination")
-    display = (f"{parsed.scheme}://{parsed.hostname}"
-               f"{':' + str(parsed.port) if parsed.port else ''}{parsed.path.rstrip('/')}")
-    # Bind credentials and query changes without displaying their values.
-    return display, hashlib.sha256(raw.encode()).hexdigest()
+def _destination(provider: str, identity: dict[str, Any]) -> tuple[str, str, str]:
+    if provider == "jev":
+        raw = identity["evaluator_config"]["base_url"]
+        return raw, hashlib.sha256(raw.encode()).hexdigest(), endpoint_digest(raw)
+    endpoint = resolve_endpoint(provider)
+    digest = endpoint_digest(endpoint)
+    if identity["evaluator_config"].get("destination_v1", digest) != digest:
+        raise ValueError("judge destination changed during preview")
+    parts = urlsplit(endpoint)
+    display = f"{parts.scheme}://{parts.netloc}"
+    if parts.path not in ("/", "/v1/"):
+        display += f" (path fingerprint {digest[:12]})"
+    elif parts.path == "/v1/":
+        display += "/v1"
+    # Approval is deliberately stricter than compatible measurement reuse.
+    raw = os.environ.get(ENDPOINT_ENV[provider], endpoint)
+    return display, hashlib.sha256(raw.encode()).hexdigest(), digest
 
 
 def evaluator_environment() -> dict[str, Any]:
@@ -95,7 +96,7 @@ def evaluator_environment() -> dict[str, Any]:
                     if provider == "jev" else True
                 ),
                 "customEndpointConfigured": bool(
-                    os.environ.get(_PROVIDER_ENDPOINT_ENV.get(provider, ""))
+                    os.environ.get(ENDPOINT_ENV.get(provider, ""))
                 ),
             }
             for provider, key in _PROVIDER_KEYS.items()
@@ -235,6 +236,8 @@ def _selected(storage: Storage, tenant_id: str, trace_id: str | None = None):
 class _IdentityOnlyProvider:
     def __init__(self, name: str) -> None:
         self.name = name
+        if name in ENDPOINT_ENV:
+            self.destination_fingerprint = endpoint_digest(resolve_endpoint(name))
         if name == "anthropic":
             if importlib.util.find_spec("anthropic") is None:
                 # Preserve offline preflight when the optional SDK is absent.
@@ -479,7 +482,7 @@ def _turn_preview(storage, tenant_id, config, provider, model, max_calls, max_ou
     identity = _judge(_IdentityOnlyProvider(provider), model, rubric, max_output,
                       tool_evidence=tool_mode,
                       next_message=next_mode).evaluator_identity(context=None)
-    destination, destination_binding = _destination(provider, identity)
+    destination, destination_binding, _ = _destination(provider, identity)
     rows, selected, reasons, eligible, already, planned, next_cursor, limit, before = (
         _turn_candidates(storage, tenant_id, identity, config, max_calls)
     )
@@ -573,7 +576,7 @@ def preview_evaluation(
     identity = _judge(
         _IdentityOnlyProvider(provider), model, rubric, max_output
     ).evaluator_identity(context=None)
-    destination, destination_binding = _destination(provider, identity)
+    destination, destination_binding, _ = _destination(provider, identity)
     rubric_summary = _rubric_summary(rubric, identity)
     selected, already_judged = _pending(
         storage, eligible, identity, max_calls
@@ -680,7 +683,7 @@ def _execute_evaluation(
     preview_identity = _judge(
         _IdentityOnlyProvider(provider_name), model, rubric, _max_output
     ).evaluator_identity(context=None)
-    _, destination_binding = _destination(provider_name, preview_identity)
+    _, destination_binding, _ = _destination(provider_name, preview_identity)
     approved_trace_ids = _approved_trace_ids(
         config, preview_identity["evaluator_fingerprint"], destination_binding, max_calls, eligible
     )
@@ -778,7 +781,7 @@ def _execute_turn_evaluation(storage, tenant_id, config, provider_name, model,
     preview_identity = _judge(_IdentityOnlyProvider(provider_name), model, rubric,
                               max_output, tool_evidence=tool_mode,
                               next_message=next_mode).evaluator_identity(context=None)
-    _, destination_binding = _destination(provider_name, preview_identity)
+    _, destination_binding, _ = _destination(provider_name, preview_identity)
     rows, selected, reasons, eligible, already, planned, next_cursor, limit, before = (
         _turn_candidates(storage, tenant_id, preview_identity, config, max_calls)
     )
@@ -949,8 +952,7 @@ def preview_calibration(*, path: str | Path, config: dict[str, Any]) -> dict[str
         "externalEgressRequired": True,
         "rawLabelsPersisted": False,
         "planFingerprint": fingerprint,
-        "destination": (identity["evaluator_config"]["base_url"]
-                        if provider_name == "jev" else None),
+        "destination": _destination(provider_name, identity)[0],
     }
 
 

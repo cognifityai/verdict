@@ -31,6 +31,8 @@ class _CapturingProvider:
 
     name = "stub"
 
+    destination_fingerprint = "a" * 64
+
     def __init__(self) -> None:
         self.last_prompt = ""
 

@@ -99,6 +99,7 @@ async def test_conversation_route_requires_static_spend_limit_before_provider_eg
     provider = FakeProvider(lambda request: calls.append(request) or
         '{"dimensions":{"helpful":{"verdict":"PASS","reason":"Synthetic answer.","findings":[]}}}')
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     monkeypatch.setattr("verdict_eval.providers.OpenAIAdapter", lambda: provider)
     app = create_app(storage=f"sqlite:///{path}", tenant_id="alpha")
     config = {"unit": "conversation", "provider": "openai", "model": "gpt-4.1-mini",

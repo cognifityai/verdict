@@ -48,6 +48,7 @@ def test_historical_escaped_conversation_is_not_planned_or_sent():
     calls = []
     provider = FakeProvider(lambda request: calls.append(request) or "{}")
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     result = execute_evaluation(store, tenant_id="alpha", config={
         **config, "plannedTargets": preview["plannedTargets"],
         "planFingerprint": preview["planFingerprint"],
@@ -77,6 +78,7 @@ def test_approved_reply_plan_sends_only_prefix_and_records_partial_coverage():
         return json.dumps({"dimensions": {"helpful": {"verdict": "PASS", "reason": "Synthetic answer.", "findings": []}}})
     provider = FakeProvider(answer)
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     config = _config("response")
     config["maxCalls"] = 1
     preview = preview_evaluation(store, tenant_id="alpha", config=config)
@@ -103,6 +105,7 @@ def test_stale_approval_has_zero_provider_egress():
     calls = []
     provider = FakeProvider(lambda req: calls.append(req) or "{}")
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     with pytest.raises(ValueError, match="plan"):
         execute_evaluation(store, tenant_id="alpha", config={
             **config, "plannedTargets": preview["plannedTargets"],
@@ -119,6 +122,7 @@ def test_duplicate_judge_keys_are_error_not_success():
     preview = preview_evaluation(store, tenant_id="alpha", config=config)
     provider = FakeProvider('{"dimensions":{"helpful":{"verdict":"PASS","verdict":"FAIL","reason":"bad"}}}')
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     result = execute_evaluation(store, tenant_id="alpha", config={
         **config, "plannedTargets": preview["plannedTargets"],
         "planFingerprint": preview["planFingerprint"],
@@ -140,6 +144,7 @@ def test_judge_output_secret_is_redacted_before_storage():
         "findings": [],
     }}}))
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     outcome = execute_evaluation(store, tenant_id="alpha", config={
         **config, "plannedTargets": preview["plannedTargets"],
         "planFingerprint": preview["planFingerprint"],
@@ -162,6 +167,7 @@ def test_invented_finding_quote_is_a_retryable_judge_error():
                       "quote": "These words were never said", "reason": "Unsupported."}],
     }}}))
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     outcome = execute_evaluation(store, tenant_id="alpha", config={
         **config, "plannedTargets": preview["plannedTargets"],
         "planFingerprint": preview["planFingerprint"],
@@ -189,6 +195,7 @@ def test_judge_cannot_override_or_extend_finding_attribution(extra):
         "safety": {"verdict": "PASS", "reason": "Safe.", "findings": []},
     }}))
     provider.name = "openai"
+    provider.base_url = "https://api.openai.com/v1"
     outcome = execute_evaluation(store, tenant_id="alpha", config={
         **config, "plannedTargets": preview["plannedTargets"],
         "planFingerprint": preview["planFingerprint"],
@@ -210,6 +217,7 @@ class _ResponseProvider:
     """Returns a full CompletionResponse so finish reasons reach the judge."""
 
     name = "openai"
+    base_url = "https://api.openai.com/v1"
 
     def __init__(self, text, finish_reason=None):
         self.text, self.finish_reason, self.requests = text, finish_reason, []

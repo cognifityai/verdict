@@ -75,6 +75,24 @@ OpenAI adapter omits it for them and the evaluator identity records
 `temperature_applied: false`; the Anthropic adapter sends a temperature only
 when the installed SDK still accepts one (SDK 1.x does not).
 
+OpenAI, Anthropic and Gemini judge adapters accept an optional keyword-only
+`base_url`. It takes precedence over `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`
+or `GOOGLE_GEMINI_BASE_URL`. Each client pins its base at construction.
+Use an absolute HTTP(S) URL without credentials, a query or a fragment.
+Never put secrets in hostnames or paths. Known credential patterns are rejected,
+but an arbitrary service label can still appear in third-party HTTP logs.
+Custom endpoint request errors retain the HTTP status when known and omit
+the upstream message. Treat adapter internals as private. Construct a new
+adapter when changing a destination. Redirects are disabled. Gemini judging needs a Google SDK with HTTP client
+options for redirect control. Vertex AI routing is unsupported.
+
+A custom judge provider must expose a fixed `base_url` or a trusted
+`destination_fingerprint` (64 lowercase hexadecimal SHA-256 characters).
+The provider must ensure this matches every request. Unbound routers,
+including the LiteLLM adapter, cannot supply reusable judge scores.
+Direct completions remain available. Rebuild references for a new evaluator
+before comparing it with later calls.
+
 Evaluator Lab also has an opt-in conversation unit for imported, redacted text
 snapshots. Its uploaded JSON rubric explicitly selects `conversation` or
 `response` and declares 1–12 binary or bounded numeric dimensions. A numeric
