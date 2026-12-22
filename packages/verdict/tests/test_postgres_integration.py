@@ -855,6 +855,41 @@ def test_live_postgres_dashboard_reads_existing_turn_schema_without_migration():
     }]
 
 
+@pytest.mark.parametrize("prior_revision", [
+    "schema_trace_response_eligibility_v3",
+    "schema_2026_12_16_local_input_peak",
+])
+def test_live_postgres_combined_schema_upgrades_either_prior_revision(prior_revision):
+    import psycopg
+
+    with isolated_test_dsn(DSN) as scoped_dsn:
+        storage = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)
+        storage.close()
+        with psycopg.connect(scoped_dsn, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM verdict_schema_migrations WHERE name=%s", (_SCHEMA_REVISION,),
+            )
+            connection.execute(
+                "INSERT INTO verdict_schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING",
+                (prior_revision,),
+            )
+            if prior_revision == "schema_trace_response_eligibility_v3":
+                connection.execute("ALTER TABLE agent_turns DROP COLUMN local_peak_input_tokens")
+            else:
+                connection.execute("DROP TRIGGER invalidate_trace_evaluation ON traces")
+                connection.execute("ALTER TABLE traces DROP COLUMN evaluation_fingerprint CASCADE")
+
+        reopened = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)
+        reopened.close()
+        with psycopg.connect(scoped_dsn) as connection:
+            connection.execute("SELECT local_peak_input_tokens FROM agent_turns LIMIT 0")
+            connection.execute("SELECT evaluation_fingerprint FROM traces LIMIT 0")
+            connection.execute("SELECT response_checked_v3 FROM current_judgments LIMIT 0")
+            assert connection.execute(
+                "SELECT 1 FROM verdict_schema_migrations WHERE name=%s", (_SCHEMA_REVISION,),
+            ).fetchone() == (1,)
+
+
 def test_live_postgres_adds_progress_column_to_pre_progress_schema():
     import psycopg
 
@@ -864,9 +899,8 @@ def test_live_postgres_adds_progress_column_to_pre_progress_schema():
         with psycopg.connect(scoped_dsn, autocommit=True) as connection:
             connection.execute("ALTER TABLE agent_turns DROP COLUMN progress_redacted")
             connection.execute(
-                "DELETE FROM verdict_schema_migrations "
-                "WHERE name IN ('schema_2026_11_02_turn_progress','schema_trace_evaluation_evidence_v2',"
-                "'schema_trace_response_eligibility_v3')"
+                "DELETE FROM verdict_schema_migrations WHERE name=%s",
+                (_SCHEMA_REVISION,),
             )
 
         reopened = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)
@@ -1836,6 +1870,29 @@ def test_live_postgres_monitor_order_does_not_depend_on_timestamp_or_hash():
         assert storage.get_latest_monitor_snapshot(policy.policy_id) == (
             successor, successor_result,
         )
+
+
+def test_live_postgres_adds_peak_input_context_to_the_published_turn_schema():
+    with isolated_test_dsn(DSN) as scoped_dsn:
+        storage = PostgresStorage(scoped_dsn, min_pool=1, max_pool=2)
+        try:
+            storage._exec("ALTER TABLE agent_turns DROP COLUMN local_peak_input_tokens", ())
+            storage._exec(
+                "DELETE FROM verdict_schema_migrations WHERE name=%s",
+                (_SCHEMA_REVISION,),
+            )
+            storage._exec(
+                "INSERT INTO verdict_schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING",
+                ("schema_2026_11_02_turn_progress",),
+            )
+        finally:
+            storage.close()
+
+        upgraded = PostgresStorage(scoped_dsn, min_pool=1, max_pool=2)
+        try:
+            assert upgraded._fetchall("SELECT local_peak_input_tokens FROM agent_turns", ()) == []
+        finally:
+            upgraded.close()
 
 
 def test_live_postgres_backfills_monitor_write_order_on_upgrade():

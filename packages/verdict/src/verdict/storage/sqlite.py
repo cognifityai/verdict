@@ -73,6 +73,8 @@ from verdict.local_source_revision import (
     LocalSourceRevision,
     revision_from_row,
     same_recent_window,
+    same_turn_usage,
+    snapshot_input_peak,
     validate_recent_window_json,
     verify_retained_local_evidence,
     verify_source_revision,
@@ -373,6 +375,8 @@ CREATE TABLE IF NOT EXISTS agent_turns (
     request_truncated INTEGER NOT NULL DEFAULT 0 CHECK(request_truncated IN (0,1)),
     response_truncated INTEGER NOT NULL DEFAULT 0 CHECK(response_truncated IN (0,1)),
     progress_redacted TEXT,
+    local_peak_input_tokens INTEGER CHECK(local_peak_input_tokens IS NULL OR
+        (typeof(local_peak_input_tokens) = 'integer' AND local_peak_input_tokens BETWEEN 0 AND 9007199254740991)),
     PRIMARY KEY (tenant_id, run_id, turn_id),
     UNIQUE (tenant_id, run_id, sequence),
     FOREIGN KEY (tenant_id, run_id) REFERENCES agent_runs(tenant_id, run_id)
@@ -1076,6 +1080,9 @@ class SQLiteStorage:
                     "INTEGER NOT NULL DEFAULT 0 CHECK(response_truncated IN (0,1))",
                 ),
                 ("progress_redacted", "TEXT"),
+                ("local_peak_input_tokens", "INTEGER CHECK(local_peak_input_tokens IS NULL OR "
+                 "(typeof(local_peak_input_tokens) = 'integer' AND "
+                 "local_peak_input_tokens BETWEEN 0 AND 9007199254740991))"),
             ):
                 if column not in agent_turn_columns:
                     self._conn.execute(f"ALTER TABLE agent_turns ADD COLUMN {column} {ddl}")
@@ -1280,6 +1287,7 @@ class SQLiteStorage:
         text_compatibility: _LegacyLocalTextUpgrade | None = None,
         *,
         replace_progress: bool = False,
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: frozenset[str] = frozenset(),
     ) -> None:
         bundle = normalize_bundle_timestamps(bundle)
@@ -1402,8 +1410,8 @@ class SQLiteStorage:
                 request_state, response_state, input_tokens, cached_input_tokens,
                 cache_write_input_tokens, output_tokens, reasoning_output_tokens,
                 total_tokens, token_usage_basis, request_truncated, response_truncated,
-                progress_redacted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                progress_redacted, local_peak_input_tokens
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(tenant_id, run_id, turn_id) DO UPDATE SET
                 ended_at=excluded.ended_at,
                 status=excluded.status,
@@ -1420,7 +1428,9 @@ class SQLiteStorage:
                 token_usage_basis=excluded.token_usage_basis,
                 request_truncated=excluded.request_truncated,
                 response_truncated=excluded.response_truncated,
-                progress_redacted=excluded.progress_redacted""",
+                progress_redacted=excluded.progress_redacted,
+                local_peak_input_tokens=CASE WHEN ? THEN excluded.local_peak_input_tokens
+                       ELSE agent_turns.local_peak_input_tokens END""",
             [
                 (
                     run.tenant_id,
@@ -1444,8 +1454,12 @@ class SQLiteStorage:
                     int(turn.request_truncated),
                     int(turn.response_truncated),
                     turn.progress_redacted,
+                    snapshot_input_peak(input_peaks, incoming, turn),
+                    input_peaks is not None or not same_turn_usage(
+                        current_turns.get(turn.turn_id), turn,
+                    ),
                 )
-                for turn in turns
+                for incoming, turn in zip(bundle.turns, turns, strict=True)
             ],
         )
         turn_run_ids = {turn.turn_id: turn.run_id for turn in turns}
@@ -1781,6 +1795,7 @@ class SQLiteStorage:
         historical_facts: tuple[LocalRecentFact, ...] = (),
         full_projection: LocalFullProjection | None = None,
         recent_traces: tuple[Trace, ...] = (),
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: tuple[str, ...] = (),
     ) -> None:
         sanitized, capture_traces, linked_trace_ids = prepare_agent_capture(bundle, traces)
@@ -1801,7 +1816,7 @@ class SQLiteStorage:
             recent_window_json=recent_window_json,
             recent_facts=recent_facts, historical_facts=historical_facts,
             full_projection=full_projection,
-            automatic_turn_ids=automatic_turn_ids,
+            input_peaks=input_peaks, automatic_turn_ids=automatic_turn_ids,
         )
 
     def append_agent_capture(
@@ -1825,6 +1840,7 @@ class SQLiteStorage:
         recent_facts: tuple[LocalRecentFact, ...] = (),
         historical_facts: tuple[LocalRecentFact, ...] = (),
         full_projection: LocalFullProjection | None = None,
+        input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: tuple[str, ...] = (),
     ) -> None:
         window = (validate_recent_window_json(
@@ -2000,6 +2016,7 @@ class SQLiteStorage:
                     require_same_tenant_linked_traces(capture.run.tenant_id, linked_ids, tenants)
                 self._write_normalized_bundle(
                     capture, text_compatibility,
+                    input_peaks=input_peaks if local_revision is not None else None,
                     replace_progress=(local_revision is not None
                                       and capture.session.source_kind == "codex"),
                     automatic_turn_ids=frozenset(automatic_turn_ids),

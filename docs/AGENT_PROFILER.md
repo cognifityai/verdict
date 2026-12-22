@@ -290,6 +290,28 @@ New deterministic analysis does not infer repeated identical tool calls from sto
 
 ## Analyze and evaluate one scope
 
+Open **Turns and full event timeline** in a Claude Code run and expand a turn.
+**Largest recorded model-call input** shows how many tokens went into the
+largest single recorded call for that request. Verdict combines fragments
+with the same response ID, adds uncached input, cache reads and cache writes
+for each call, then takes the largest sum. For example, two calls with 800
+and 1,200 input tokens show a peak of 1,200. The turn used 2,000 input
+tokens across those calls. Output tokens count toward the turn total only.
+
+The input can include instructions, history and tool results. The figure
+cannot tell you how much of the context window remained. A recorded zero
+appears as zero. Verdict hides the peak if any recorded call lacks an input
+component, a response is ambiguous or failed, or the counts conflict with
+the stored turn. An unfinished final record withholds the last turn’s peak.
+A response that points to another turn invalidates both peaks. Unresolved
+references, unclear session ownership or ambiguous request boundaries can
+affect the whole file. Later changes to a turn’s usage clear its old peak.
+
+Rescan the original local history after upgrading. The measurement is available
+on the same bounded set of turns as run detail. It stays local to the imported
+run and is absent from exported agent bundles. Verdict does not infer a
+per-call peak from cumulative Codex usage.
+
 For a Turn after the first, **Review this turn and prior answer** previews
 its request and answer beside the immediately preceding Turn, their recorded
 timestamps, and only their bounded typed events. This can remain available

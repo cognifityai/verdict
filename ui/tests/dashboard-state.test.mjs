@@ -6101,6 +6101,7 @@ test("Agent Runs presents component-only token evidence as partial", async () =>
   const detailRequest = requests.find((request) => request.url.includes("run-partial"));
   assert.ok(detailRequest);
   await resolveJson(detailRequest, {
+    runId: run.runId,
     turns: [{
       turnId: "turn-partial", sequence: 0, status: "completed",
       request: "request", response: "response",
@@ -6129,6 +6130,14 @@ test("Agent Runs presents component-only token evidence as partial", async () =>
   assert.match(rendered, /total unavailable/);
   assert.doesNotMatch(rendered, /source tokens not captured/);
   assert.doesNotMatch(rendered, /Source-reported token usage: not captured/);
+  assert.doesNotMatch(rendered, /Largest recorded model-call input/);
+
+  const usage = detail.props.detail.data.turns[0].tokenUsage;
+  for (const peak of [0, 6]) {
+    Object.assign(usage, { cachedInputTokens: 0, cacheWriteInputTokens: 0, peakInputContextTokens: peak });
+    const text = textOf(render(detail.type, createHooks(), detail.props));
+    assert.match(text, new RegExp(`Largest recorded model-call input.*${peak}\\s+tokens`));
+  }
 });
 
 test("Agent Runs ignores an older list response after its query changes", async () => {
