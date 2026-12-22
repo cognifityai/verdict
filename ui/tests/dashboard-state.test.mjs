@@ -8894,6 +8894,11 @@ test("a finding link opens its run with the finding, action, and evidence before
   assert.equal(lead.props.event.traceId, "trace-failure");
   const leadTree = render(lead.type, createEffectHooks(), lead.props);
   assert.match(textOf(leadTree), /Evidence IDs/);
+  const longId = "call-" + "7".repeat(110);
+  const tool = render(lead.type, createEffectHooks(), { ...lead.props,
+    event: { ...lead.props.event, type: "tool_result", attributes: { call_id: longId } } });
+  const attribute = findAll(tool, (node) => node.type === "pre" && textOf(node) === longId)[0];
+  assert.equal(attribute.props.style.overflowWrap, "anywhere", "long values must shrink inside the mobile evidence grid");
   assert.doesNotMatch(textOf(leadTree), /For a later-pass attachment/);
   const leadTrace = findAll(leadTree, (node) => node.type === "button"
     && textOf(node).includes("trace-failure"))[0];

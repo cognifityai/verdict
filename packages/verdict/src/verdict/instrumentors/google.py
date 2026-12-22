@@ -27,7 +27,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from verdict.instrumentors.base import (
+    AsyncStreamIterator,
     BaseInstrumentor,
+    StreamIterator,
     apply_routing_context,
     decide_persist,
     is_verdict_wrapt_wrapper,
@@ -434,7 +436,7 @@ class GoogleInstrumentor(BaseInstrumentor):
         self._safe_persist(trace)
 
 
-class _StreamingWrapper:
+class _StreamingWrapper(StreamIterator):
     """Pass-through iterator around a Google Gemini streaming response.
 
     Works for both google-genai (``generate_content(..., stream=True)`` yields
@@ -453,21 +455,9 @@ class _StreamingWrapper:
         self._instr = instr
         self._text_chunks: list[str] = []
         self._function_calls = 0
-        self._usage: Any = None
         self._finish_reason: str | None = None
         self._finalized = False
         self._error: str | None = None
-
-    def __iter__(self):
-        try:
-            for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            self._finalize()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -512,7 +502,12 @@ class _StreamingWrapper:
             usage = getattr(chunk, "usage_metadata", None)
             if usage is not None:
                 # Last non-None usage wins (cumulative totals arrive late).
-                self._usage = usage
+                in_tok = getattr(usage, "prompt_token_count", None)
+                out_tok = getattr(usage, "candidates_token_count", None)
+                if in_tok is not None:
+                    self._trace.input_tokens = in_tok
+                if out_tok is not None:
+                    self._trace.output_tokens = out_tok
             candidates = getattr(chunk, "candidates", None) or []
             if candidates:
                 fr = getattr(candidates[0], "finish_reason", None)
@@ -544,19 +539,11 @@ class _StreamingWrapper:
         self._trace.latency_ms = (time.perf_counter() - self._t0) * 1000.0
         if is_error:
             self._trace.error = self._error
-            self._instr._safe_persist(self._trace)
-            return
         try:
-            if self._usage is not None:
-                in_tok = getattr(self._usage, "prompt_token_count", None)
-                out_tok = getattr(self._usage, "candidates_token_count", None)
-                if in_tok is not None:
-                    self._trace.input_tokens = in_tok
-                if out_tok is not None:
-                    self._trace.output_tokens = out_tok
             if self._finish_reason is not None:
                 self._trace.finish_reason = self._finish_reason
-            record_response_tool_calls(self._trace, self._function_calls)
+            if not is_error or self._function_calls:
+                record_response_tool_calls(self._trace, self._function_calls)
             self._trace.cost_usd = compute_cost_usd(
                 self._trace.response_model or self._trace.request_model,
                 self._trace.input_tokens,
@@ -574,25 +561,8 @@ class _StreamingWrapper:
         self._instr._safe_persist(self._trace)
 
 
-class _AsyncStreamingWrapper(_StreamingWrapper):
+class _AsyncStreamingWrapper(AsyncStreamIterator, _StreamingWrapper):
     """Async variant — supports `async for` and `async with`."""
-
-    def __aiter__(self):
-        return self._async_gen()
-
-    async def _async_gen(self):
-        try:
-            async for chunk in self._inner:
-                self._on_chunk(chunk)
-                yield chunk
-        except asyncio.CancelledError as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            self._finalize()
 
     async def __aenter__(self):
         if hasattr(self._inner, "__aenter__"):
