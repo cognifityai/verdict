@@ -325,7 +325,17 @@ judge call.
 
 Local model-call judgments are tied to the Trace evidence supplied before the judge call. If a later source import changes that evidence, an older or late-finishing judgment is excluded from current results. Direct callers saving a local model-call Judgment must supply its evaluated Trace fingerprint; an unstamped result is retained but does not count as current.
 
-For the built-in behavior review criteria, PASS means the desired agent
+In ordinary adjacent-Turn review, **Correction or re-explanation** version 2
+asks how the later request relates to the preceding exchange. FAIL means an
+explicit correction or re-explanation regardless of who was at fault. PASS
+means an ordinary refinement, new requirement, topic change or next step.
+UNCLEAR covers an ambiguous relationship or insufficient preceding evidence.
+Check both cited Turns before relying on a label. The bounded preview can
+include later agent work, which this criterion tells the judge to ignore.
+The separate fixed text-only review excludes later agent work from its input.
+These labels alone cannot establish why someone made a request.
+
+For the other built-in behavior review criteria, PASS means the desired agent
 behavior is supported, FAIL means a cited problem is supported, and UNCLEAR
 means the captured evidence cannot decide. The user can edit the criterion;
 its exact wording is part of the evaluator identity. Earlier saved judgments
