@@ -443,6 +443,17 @@ def build_usage_view(
     rows = rows[:MAX_USAGE_TURNS]
     partial_source_days: set[str] = set()
     partial_issue_source_days: set[str] = set()
+    # A rejected or pending file has no reliable interval. Its modification
+    # time cannot bound the turns or issues it may contain. Accepted prefixes
+    # still use the more precise revision and projection checks below.
+    if session.table_exists("local_source_scan_attempts") and session.execute(
+        "SELECT 1 FROM local_source_scan_attempts WHERE tenant_id=? "
+        "AND source_kind IN ('codex','claude-code') "
+        "AND (accepted_revision IS NULL OR source_line_complete IS NOT TRUE) LIMIT 1",
+        (tenant,),
+    ).fetchone() is not None:
+        partial_source_days.update(dates)
+        partial_issue_source_days.update(dates)
     source_columns = set(session.columns("import_sources"))
     if {"local_full_bytes", "local_partial_line", "local_source_turn_count",
         "local_source_event_count", "local_v1_turn_count",

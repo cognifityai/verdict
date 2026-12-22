@@ -215,6 +215,16 @@ Verdict leaves the canonical run and dated sample intact and reports
 `local_source_conflict`. A failed recent-window write rolls back the capture.
 A larger source rewrite may complete missing evidence only
 when both histories are fully captured and the old facts remain compatible.
+A Claude history can reuse the same root event ID across sessions. If the
+linked trace already belongs to another session, run or tenant, capture
+reports `local_source_conflict` and keeps the first owner. The stored ID
+cannot distinguish a copied response from a separate call in this case.
+Usage marks the entire 30-day window partial when a file was rejected
+or its latest scan is unfinished. File timestamps cannot establish which
+days are missing. Day comparisons and AI explanations wait for coverage.
+Check Data Sources for unsuccessful scans, including earlier roots.
+A successful rescan of the same file clears its failure. Deleting or moving
+a file leaves its last recorded outcome in place.
 An unfinished final JSONL line marks its run and last parsed turn partial;
 optional AI previews do not send those incomplete scopes. Appending the
 remainder and rescanning clears that temporary coverage state. Beyond 1,000

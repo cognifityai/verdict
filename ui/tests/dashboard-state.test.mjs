@@ -9321,3 +9321,28 @@ test("partial responses stay readable without measured content or an empty-reply
   assert.match(textOf(tool), /returned tool calls without assistant text/);
   assert.doesNotMatch(textOf(tool), /Captured response was empty/);
 });
+
+test("recorded tokens in an incomplete day stay visible without AI approval", async () => {
+  const ui = await loadUiModule();
+  const hooks = createEffectHooks();
+  const requests = deferredFetches();
+  const props = { root: "", day: "2026-10-10" };
+  render(ui.DayAiExplanation, hooks, props);
+  hooks.flushEffects();
+  await resolveJson(requests[0], { setupToken: "local-token" });
+  await resolveJson(requests[1], { providers: [{ provider: "anthropic", configured: true }] });
+  const tree = render(ui.DayAiExplanation, hooks, props);
+  const preview = findAll(tree, (node) => node.type === "button"
+    && textOf(node) === "Preview AI context")[0].props.onClick();
+  await resolveJson(requests[2], { provider: "anthropic", providerAvailable: true,
+    plannedCalls: 0, evidencePreview: { sourcePartial: true, reportedTokens: 17 } });
+  await preview;
+  const panel = render(ui.DayAiExplanation, hooks, props);
+  assert.match(textOf(panel), /Local history is incomplete/);
+  assert.doesNotMatch(textOf(panel), /No usable token total/);
+  assert.equal(findAll(panel, (node) => node.type === "input"
+    && node.props.type === "checkbox")[0].props.disabled, true);
+  assert.equal(findAll(panel, (node) => node.type === "button"
+    && textOf(node) === "Ask AI what to verify")[0].props.disabled, true);
+  assert.equal(requests.length, 3);
+});

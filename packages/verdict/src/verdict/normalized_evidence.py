@@ -369,6 +369,13 @@ def merge_capture_trace(
         "tags",
     )
     if any(getattr(current, name) != getattr(incoming, name) for name in immutable_fields):
+        if (_is_verdict_local_agent_trace(current) and _is_verdict_local_agent_trace(incoming)
+                and current.trace_id == incoming.trace_id
+                and current.tags["verdict.agent_event_id"] == incoming.tags["verdict.agent_event_id"]
+                and (current.tenant_id != incoming.tenant_id
+                     or current.session_id != incoming.session_id
+                     or current.tags["verdict.agent_run_id"] != incoming.tags["verdict.agent_run_id"])):
+            raise ValueError("local_source_conflict")
         raise ValueError("Trace request identity facts cannot be replaced")
     if clear_local_request:
         if not _is_verdict_local_agent_trace(current) or incoming.prompt_redacted is not None:

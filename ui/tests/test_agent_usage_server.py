@@ -1378,3 +1378,60 @@ def test_usage_respects_dashboard_basic_auth(tmp_path, monkeypatch):
     assert denied.status_code == 401
     assert canary not in denied.text
     assert allowed.status_code == 403  # This write path also needs the setup token.
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_unresolved_history_scan_withholds_day_comparisons_until_recovery(tmp_path, backend):
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from verdict.storage import PostgresStorage
+
+            from packages.verdict.tests._postgres_test_safety import (
+                isolated_test_dsn,
+                validate_test_dsn,
+            )
+
+            dsn, reason = validate_test_dsn(
+                os.environ.get("VERDICT_TEST_POSTGRES_DSN"), allow_any_database=False,
+            )
+            if dsn is None:
+                pytest.skip(reason)
+            url = stack.enter_context(isolated_test_dsn(dsn))
+            storage = PostgresStorage(url)
+        else:
+            path = tmp_path / "attempt.db"
+            url = f"sqlite:///{path}"
+            storage = SQLiteStorage(str(path))
+        stack.callback(storage.close)
+        storage.replace_agent_run_bundle(_bundle("local", "recorded", [
+            _turn("recorded", f"turn-{i}", i, _dt(i + 1, 2), 10) for i in range(4)
+        ]))
+
+        def report(tenant="local"):
+            return build_agent_usage_bundle(url, tenant=tenant, now=_dt(14, 12), day="2026-10-04")
+
+        assert report()["dayExplanation"]["comparison"]["differencePercent"] == 0
+        root = tmp_path / "source"
+        root.mkdir()
+        path = root / "extra.jsonl"
+        path.write_text("bad record\n")
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).skipped == 1
+        partial = report()
+        assert not partial["window"]["complete"]
+        assert all(d["sourcePartial"] and d["issueSourcePartial"] for d in partial["days"])
+        assert next(d for d in partial["days"] if d["day"] == "2026-10-04")["totalTokens"] == 10
+        assert partial["selectedDayIssues"]["count"] is None
+        assert partial["selectedDayIssues"]["observedCount"] == 0
+        assert not partial["selectedDayIssues"]["complete"]
+        assert partial["dayExplanation"]["comparison"] is None
+        assert report("another")["window"]["complete"]
+        assert preview_day_explanation(
+            url, tenant="local", config={"day": "2026-10-04", "provider": "openai"},
+        )["plannedCalls"] == 0
+
+        path.write_text(json.dumps({
+            "type": "user", "uuid": "new", "sessionId": "repaired",
+            "timestamp": _dt(12, 1).isoformat(), "message": {"role": "user", "content": "Hi"},
+        }) + "\n")
+        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        assert report()["dayExplanation"]["comparison"]["differencePercent"] == 0
