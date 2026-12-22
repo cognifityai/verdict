@@ -884,9 +884,12 @@ class OpenAIInstrumentor(BaseInstrumentor):
                 first = choices[0]
                 trace.finish_reason = normalize_finish_reason(getattr(first, "finish_reason", None))
                 msg = getattr(first, "message", None)
-                record_response_tool_calls(trace, _chat_message_tool_call_count(msg))
+                tool_count = _chat_message_tool_call_count(msg)
+                record_response_tool_calls(trace, tool_count)
                 if self.client.capture_content:
                     text = getattr(msg, "content", "") if msg is not None else ""
+                    if text is None and tool_count:
+                        text = ""  # Native tool-only replies have no text part.
                     trace.response_redacted = redact(
                         text,
                         mode=self.client.redaction_mode,  # type: ignore[arg-type]

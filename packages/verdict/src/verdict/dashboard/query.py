@@ -48,10 +48,10 @@ def current_judgments_relation(session: QuerySession) -> str:
     """Fail closed until the storage-owned evidence migration has committed.
 
     Dashboard sessions are read-only. An older view can expose unbound results;
-    the trace column and universal view are installed in one storage transaction.
+    the current view marks completion-aware reads after explicit storage open.
     """
     if ("evaluation_fingerprint" in session.columns("traces")
-            and session.table_exists("current_judgments")):
+            and "response_checked_v3" in session.columns("current_judgments")):
         return "current_judgments"
     return "(SELECT * FROM judgments WHERE 1=0)"
 

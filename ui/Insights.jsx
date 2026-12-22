@@ -93,8 +93,8 @@ export function Insights({ url, onOpenRuns, onAnalysisComplete, onData = null, c
     ["Known latency calls", data.performance.latencyKnownCalls], ["Cost", data.performance.costUsd == null ? "Not captured" : `$${data.performance.costUsd}`],
     ["Estimated list price (agent turns)", agentTurnListPriceValue(data.performance)],
   ]} comparisons={data.modelComparisons} scope={data.scope} />;
-  if (mode === "behavior") return <ProductView title="Behavior" intro="Transparent structural response indicators. These are signatures, not semantic quality judgments." rows={[
-    ["Captured responses", data.behavior.capturedResponses], ["Average response characters", data.behavior.averageResponseCharacters ?? "Not captured"],
+  if (mode === "behavior") return <ProductView title="Behavior" intro="Response indicators use captured text from completed calls. Partial text stays available for inspection." rows={[
+    ["Captured responses", data.behavior.capturedResponses], ["Completed responses measured", data.behavior.measuredResponses ?? "Unavailable"], ["Average response characters", data.behavior.averageResponseCharacters ?? "Not captured"],
     ["Refusal signatures", data.behavior.refusals], ["Apology starts", data.behavior.apologyStarts],
     ["Hedge phrases", data.behavior.hedges], ["Valid JSON responses", data.behavior.validJsonResponses],
   ]} comparisons={data.modelComparisons} scope={data.scope} />;

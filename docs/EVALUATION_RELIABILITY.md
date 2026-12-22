@@ -54,7 +54,12 @@ restoring the same evidence can make a compatible prior result current again.
 
 Evaluation captures the identity before the provider request. An answer changed
 while judging cannot inherit that result. Preview and execution check the same
-ownership and evidence; incomplete or failed provider calls are not admitted.
+ownership and evidence. An explicit incomplete, failed, filtered or cut-off
+response excludes any prior score from current results. The stored judgment
+and evidence identity remain intact. A prior score can become current again
+if the same owner and evidence return to a terminal state. Older imported
+text without native completion metadata remains available for text judging.
+It does not enter the deterministic blank or refusal rates.
 Completion requires the exact newly created result to be durably readable as
 current, including after a buffered write. A changed or deleted source is
 reported as stale during judging; a failed write is an error. These outcomes

@@ -149,7 +149,7 @@ function EvidenceLinks({ label, unitIds, onOpenTrace }) {
 
 function MetricComparisonCard({
   metric, evidence, group, referenceEvidenceUnitIds, currentEvidenceUnitIds,
-  onOpenTrace,
+  onOpenTrace, earlierDefinition,
 }) {
   const direction = metric.effect * changeDirection(metric.metric);
   const regression = direction < 0;
@@ -160,7 +160,10 @@ function MetricComparisonCard({
       <div>
         {metric.group_id && <div className="text-xs mb-1" style={{ color: "#94a39d" }}>Group: <span title={metric.group_id}>{group?.label || metric.group_id}</span></div>}
         <div className="font-semibold">{metricLabel(metric.metric)}</div>
-        {metric.metric === "response_empty" && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>A reply with no answer text and no tool call. This is a capture pattern, not whether the agent succeeded.</div>}
+        {!earlierDefinition && metric.metric === "response_empty" && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>A completed reply with no answer text and no tool call. A change in this rate alone cannot establish task success.</div>}
+        {["response_empty", "refusal_signature"].includes(metric.metric) && <div className="text-xs mt-1" style={{ color: "#94a39d" }}>{earlierDefinition
+          ? "Earlier response definitions apply. Partial responses may be included."
+          : "Only completed responses with captured content count. Partial, cut-off and unknown outcomes are excluded."}</div>}
       </div>
       {metric.alert && <span className="text-xs font-mono px-2 py-1" style={{ color: signalColor, background: textOnly ? "rgba(242,184,75,.1)" : regression ? "rgba(255,107,107,.1)" : "rgba(78,225,170,.1)", borderRadius: 2 }}>{textOnly ? "TEXT PATTERN CHANGED" : regression ? "REGRESSION" : "IMPROVEMENT"}</span>}
     </div>
@@ -208,7 +211,7 @@ const frozenEvidenceIds = (summary, metric, value) => {
 };
 
 export function MonitorComparisonMetrics({
-  comparison, referenceSummary = null, currentSummary = null, onOpenTrace = null,
+  comparison, referenceSummary = null, currentSummary = null, onOpenTrace = null, earlierDefinition = false,
 }) {
   const keyFor = (item) => JSON.stringify([item.group_id || null, item.metric]);
   const coverage = new Map(
@@ -230,7 +233,7 @@ export function MonitorComparisonMetrics({
     const row = metric || evidence;
     const group = groups.get(row.group_id);
     return metric
-      ? <MetricComparisonCard key={key} metric={metric} evidence={evidence} group={group}
+      ? <MetricComparisonCard key={key} earlierDefinition={earlierDefinition} metric={metric} evidence={evidence} group={group}
         referenceEvidenceUnitIds={metric.alert ? frozenEvidenceIds(referenceSummary, metric, metric.effect < 0) : []}
         currentEvidenceUnitIds={metric.alert ? frozenEvidenceIds(currentSummary, metric, metric.effect >= 0) : []}
         onOpenTrace={onOpenTrace} />
@@ -278,12 +281,13 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
     (identity) => identity.fingerprint === policy?.evaluator_fingerprint,
   );
   const openEvidenceTrace = evidenceTraceOpener(onOpenTrace, evaluators, policy);
+  const frozen = response.state === "requires_rebootstrap";
   const collecting = manifest.prospective_open === true;
   const pendingEvaluations = manifest.pending_evaluator_units?.length || 0;
   const target = policy?.prospective_target || fallbackTarget;
   const awaitingEvaluator = collecting
     && manifest.current_unit_ids.length >= target && pendingEvaluations > 0;
-  const label = response.state === "requires_rebootstrap" ? "Re-bootstrap required"
+  const label = frozen ? "Re-bootstrap required"
     : awaitingEvaluator ? `Awaiting ${pendingEvaluations} evaluator results`
       : collecting ? `Collecting ${manifest.current_unit_ids.length}/${target}`
       : comparison.status === "insufficient" ? "Insufficient evidence"
@@ -292,12 +296,12 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
   const affectedGroups = new Set(alertMetrics.map((metric) => metric.group_id || "all-traffic"));
   return <section className="border p-5" style={box}>
     <div className="flex flex-wrap gap-3 items-center justify-between">
-      <div><div className="text-xs font-mono" style={{ color: candidate ? "#f2b84b" : "#4ee1aa" }}>DRIFT ANALYSIS · {candidate ? "EXPLORATORY HISTORICAL COMPARISON" : "ACTIVE PROSPECTIVE MONITOR"}</div><div className="font-semibold mt-1">{alertMetrics.length > 0 ? `${alertMetrics.length} drift signal${alertMetrics.length === 1 ? "" : "s"} across ${affectedGroups.size} affected segment${affectedGroups.size === 1 ? "" : "s"}` : label}</div></div>
+      <div><div className="text-xs font-mono" style={{ color: candidate ? "#f2b84b" : "#4ee1aa" }}>DRIFT ANALYSIS · {candidate ? "EXPLORATORY HISTORICAL COMPARISON" : frozen ? "SAVED PROSPECTIVE MONITOR" : "ACTIVE PROSPECTIVE MONITOR"}</div><div className="font-semibold mt-1">{alertMetrics.length > 0 ? `${alertMetrics.length} drift signal${alertMetrics.length === 1 ? "" : "s"} across ${affectedGroups.size} affected segment${affectedGroups.size === 1 ? "" : "s"}` : label}</div></div>
       <div className="text-sm" style={{ color: "#94a39d" }}>{manifest.reference_unit_ids.length} reference → {manifest.current_unit_ids.length} current</div>
     </div>
     <div className="mt-4 h-8 flex overflow-hidden border" style={{ borderColor: "#26332e" }}><div style={{ width: `${100 * manifest.reference_unit_ids.length / Math.max(1, manifest.reference_unit_ids.length + manifest.current_unit_ids.length)}%`, background: "#1f5f4b" }} /><div className="flex-1" style={{ background: "#295a78" }} /></div>
     <div className="mt-3 text-xs" style={{ color: "#94a39d" }}>
-      {awaitingEvaluator
+      {frozen && collecting ? "Collection stopped. Preview a new reference to resume monitoring." : awaitingEvaluator
         ? `Membership is fixed at ${manifest.current_unit_ids.length}/${target}; no comparison or alert decision will run until its evaluator evidence is complete.`
         : collecting ? `Prospective bucket ${manifest.current_unit_ids.length}/${target}; no comparison or alert decision has run.` : `Completed comparison look ${manifest.comparison_index} · alert threshold ${comparison.alpha_threshold.toPrecision(3)} · ${policy?.sequential_method || "configured sequential correction"}`}
     </div>
@@ -307,8 +311,8 @@ function MonitorSnapshot({ response, evaluators, fallbackTarget, onOpenTrace }) 
     <MonitorComparisonMetrics comparison={comparison}
       referenceSummary={manifest.reference_summary}
       currentSummary={manifest.current_summary}
-      onOpenTrace={openEvidenceTrace} />
-    {comparison.status === "insufficient" && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{awaitingEvaluator ? "Run the selected evaluator, then run this monitor again. To stop measuring that evaluator, preview and activate a replacement monitor." : collecting ? "No statistical test was run because the prospective bucket is still collecting." : "The bucket closed, but no metric met its configured eligible-unit minimums; no alert/no-alert conclusion was produced."}</p>}
+      earlierDefinition={frozen} onOpenTrace={openEvidenceTrace} />
+    {!(frozen && collecting) && comparison.status === "insufficient" && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{awaitingEvaluator ? "Run the selected evaluator, then run this monitor again. To stop measuring that evaluator, preview and activate a replacement monitor." : collecting ? "No statistical test was run because the prospective bucket is still collecting." : "The bucket closed, but no metric met its configured eligible-unit minimums; no alert/no-alert conclusion was produced."}</p>}
     {comparison.unseen_group_share > 0 && <p className="text-sm mt-4" style={{ color: "#f2b84b" }}>{comparison.status === "reference_stale" ? "Comparison suspended" : "Coverage note"}: {(100 * comparison.unseen_group_share).toFixed(1)}% of current traces are outside the frozen {policy?.grouping_mode === "cluster" ? "cluster" : "provider/model"} reference{comparison.unassigned_group_share > 0 ? ` (${(100 * comparison.unassigned_group_share).toFixed(1)}% are unassigned)` : ""}.{comparison.status === "reference_stale" ? " Review the policy before creating a new candidate; Verdict did not silently rebase it." : " These traces were excluded from like-for-like metric tests."}</p>}
   </section>;
 }
@@ -397,6 +401,7 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
   const runUnit = form.analysisUnit === "run";
   const measurements = logicalSession ? agentEvaluators : evaluators;
   const requiresRebootstrap = active?.state === "requires_rebootstrap";
+  const staleCandidate = candidate?.state === "requires_rebootstrap";
   const referenceReady = referenceReadyForActivation(candidate);
   const excludedTraceCount = Number.isInteger(totalTraces) && Number.isInteger(traceCount)
     && traceCount >= 0 && totalTraces >= traceCount
@@ -413,10 +418,11 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
     }
   }
   return <div className="max-w-5xl space-y-4">
-    {view === "history" && <><div className="verdict-setup-steps" aria-label="Model drift setup steps"><strong>1 · Data eligibility</strong><span>2 · Review baseline</span><span>3 · Activate</span></div><section className="border p-5" style={{ borderColor: traceCount ? "#365b47" : "#6b5529", background: traceCount ? "#17251e" : "#211e18" }}><div className="text-xs font-mono" style={{ color: traceCount ? "#4ee1aa" : "#f2b84b" }}>{traceCount ? "GENUINE CALLS AVAILABLE" : "MODEL-CALL CAPTURE NEEDED"}</div><strong className="block mt-1">{traceCount ? `${traceCount.toLocaleString()} eligible completed model ${traceCount === 1 ? "call" : "calls"}` : "No eligible provider model calls"}</strong><p className="text-sm mt-2" style={{ color: "#94a39d" }}>{traceCount ? "Preview the historical reference and current cohorts before enabling a prospective alert. Counts alone do not establish sample readiness." : "Recorded agent runs can still support local issue checks; model-call drift requires instrumented provider calls."}</p></section></>}
+    {view === "history" && <><div className="verdict-setup-steps" aria-label="Model drift setup steps"><strong>1 · Data eligibility</strong><span>2 · Review baseline</span><span>3 · Activate</span></div><section className="border p-5" style={{ borderColor: traceCount ? "#365b47" : "#6b5529", background: traceCount ? "#17251e" : "#211e18" }}><div className="text-xs font-mono" style={{ color: traceCount ? "#4ee1aa" : "#f2b84b" }}>{traceCount ? "GENUINE CALLS AVAILABLE" : "MODEL-CALL CAPTURE NEEDED"}</div><strong className="block mt-1">{traceCount ? `${traceCount.toLocaleString()} eligible completed model ${traceCount === 1 ? "call" : "calls"}` : "No eligible provider model calls"}</strong><p className="text-sm mt-2" style={{ color: "#94a39d" }}>{traceCount ? "This count includes ended calls with errors or partial replies. Preview the cohorts to check sample readiness for each measure." : "Recorded agent runs can still support local issue checks; model-call drift requires instrumented provider calls."}</p></section></>}
     {view === "status" && !active && !candidate && <section className="border p-5" style={box}><div className="text-xs font-mono" style={{ color: "#94a39d" }}>OPTIONAL MODEL-CALL COMPARISON</div><h2 className="text-lg font-semibold mt-1">{traceCount ? "Compare captured provider calls when useful" : "No eligible provider calls for a statistical comparison"}</h2><p className="text-sm mt-2" style={{ color: "#94a39d" }}>{traceCount ? "Recorded issue checks above work independently. For provider-call drift, review a historical reference and current cohort before activating a separate prospective policy." : "The issue inbox above can still watch explicit failures in captured agent runs. Provider-call drift needs genuine completed model calls from an instrumented source."}</p></section>}
     {error && <div role="alert" className="border p-4" style={{ ...box, color: "#ff6b6b" }}>{error}</div>}
-    {candidate && active && <div role="status" className="border p-4 text-sm" style={{ ...box, color: "#f2b84b" }}>A newer historical candidate is shown first. The existing prospective monitor remains active until you explicitly activate the candidate.</div>}
+    {candidate && active && !staleCandidate && !requiresRebootstrap && <div role="status" className="border p-4 text-sm" style={{ ...box, color: "#f2b84b" }}>A newer historical candidate is shown first. The existing prospective monitor remains active until you explicitly activate the candidate.</div>}
+    {staleCandidate && <div role="alert" className="border p-4" style={{ ...box, color: "#f2b84b" }}>{candidate.rebootstrapReason} Preview a new comparison before activation.</div>}
     {requiresRebootstrap && <div role="alert" className="border p-4" style={{ ...box, color: "#f2b84b" }}>{active.rebootstrapReason} Configure the replacement in Comparison settings below and select Preview comparison.</div>}
     {view === "history" && <div className="verdict-drift-grid"><section className="border p-5" style={box}>
       <div className="text-xs font-mono" style={{ color: "#4ee1aa" }}>SUGGESTED FIRST CHECK</div>
@@ -427,11 +433,13 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
       {traceCount === 0 && onSetup && <button type="button" onClick={onSetup} className="underline text-sm mt-4" style={{ color: "#4ee1aa" }}>Set up model-call capture</button>}
     </section><aside className="border p-5" style={box}>
       <h2 className="font-semibold">{candidate ? "Review this candidate" : active ? "Current policy" : "Before activation"}</h2>
-      {candidate?.snapshot ? <div className="text-sm mt-3 space-y-2" style={{ color: "#94a39d" }}>
+      {staleCandidate ? <p className="mt-3 text-sm">This candidate uses earlier definitions.</p>
+        : candidate?.snapshot ? <div className="text-sm mt-3 space-y-2" style={{ color: "#94a39d" }}>
         <p>{candidate.snapshot.manifest.reference_unit_ids.length} historical reference calls · {candidate.snapshot.manifest.current_unit_ids.length} historical current calls.</p>
         <p>Reference floor: {candidate.policy.minimum_reference} eligible calls with a measured metric · {referenceReady ? "met" : "not met"}.</p>
         <p>New traffic target after activation: {candidate.policy.prospective_target} calls. Historical current calls do not count toward it.</p>
-      </div> : active?.policy ? <p className="text-sm mt-3" style={{ color: "#94a39d" }}>The saved policy is collecting toward {active.policy.prospective_target} new calls. The comparison below shows actual progress and evidence coverage.</p>
+      </div> : requiresRebootstrap ? <p className="text-sm mt-3">The saved policy needs a new reference.</p>
+        : active?.policy ? <p className="text-sm mt-3" style={{ color: "#94a39d" }}>The saved policy is collecting toward {active.policy.prospective_target} new calls. The comparison below shows actual progress and evidence coverage.</p>
         : <p className="text-sm mt-3" style={{ color: "#94a39d" }}>{traceCount ? "Preview a comparison to see its actual cohort counts and sample readiness." : "Capture genuine completed provider calls before previewing a statistical comparison."}</p>}
       <p className="text-xs mt-4" style={{ color: "#94a39d" }}>Destination: in-app Monitoring. A saved policy does not start the separate worker or configure external delivery.</p>
       {excludedTraceCount != null && <p className="text-xs mt-2" style={{ color: "#94a39d" }}>Monitor input: {traceCount.toLocaleString()} of {totalTraces.toLocaleString()} stored traces eligible · {excludedTraceCount.toLocaleString()} excluded. This is eligibility across the store, not the selected historical window.</p>}
@@ -473,7 +481,7 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
           {conversationDetail.conversation.messages.map((message, index) => <div key={index} className="border p-3 text-sm" style={box}><strong>{index + 1} · {message.role}</strong><p dir="auto" className="whitespace-pre-wrap mt-1">{message.content}</p></div>)}</>}
     </section>}
     {candidate?.snapshot && <MonitorSnapshot response={candidate} evaluators={evaluators} fallbackTarget={form.prospectiveTarget} onOpenTrace={onOpenTrace} />}
-    {view === "history" && candidate?.snapshot && <section className="border p-5" style={box}>
+    {view === "history" && candidate?.snapshot && !staleCandidate && <section className="border p-5" style={box}>
       <h2 className="font-semibold">Review before activating</h2>
       <p className="text-sm mt-2" style={{ color: "#94a39d" }}>This historical preview used {candidate.snapshot.manifest.reference_unit_ids.length} reference and {candidate.snapshot.manifest.current_unit_ids.length} current calls. Activation freezes the reference and starts a new prospective cohort; it does not turn this historical result into an alert on new traffic.</p>
       <p className="text-sm mt-2" style={{ color: "#94a39d" }}>Activation saves the policy for in-app Monitoring. Start and verify the separate worker in Suggested setup; configure any external alert delivery separately.</p>
@@ -522,7 +530,7 @@ export function Monitor({ configUrl, evaluation = {}, initialState = null, view 
       <MonitorComparisonMetrics comparison={active.approvedHistoricalSnapshot.comparison}
         referenceSummary={active.approvedHistoricalSnapshot.manifest.reference_summary}
         currentSummary={active.approvedHistoricalSnapshot.manifest.current_summary}
-        onOpenTrace={evidenceTraceOpener(onOpenTrace, evaluators, active.policy)} />
+        earlierDefinition={requiresRebootstrap} onOpenTrace={evidenceTraceOpener(onOpenTrace, evaluators, active.policy)} />
     </section>}
   </div>;
 }

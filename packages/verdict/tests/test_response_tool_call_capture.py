@@ -124,6 +124,10 @@ def _assert_tool_call_reply(storage, expected_calls: int) -> Trace:
     [trace] = storage.list_traces()
     assert trace.tags[RESPONSE_TOOL_CALLS_TAG] == str(expected_calls)
     assert trace.response_redacted in ("", None)
+    from verdict.monitoring import trace_monitor_units
+
+    [unit] = trace_monitor_units([trace])
+    assert unit.metrics["response_empty"] is False
     return trace
 
 
@@ -222,6 +226,8 @@ def _assert_blank_preview(tmp_path, trace: Trace, *, measured: bool) -> None:
             summary = snapshot["manifest"]["current_summary"]["metrics"]
             assert sum(item["true_count"] + item["false_count"] for item in summary
                        if item["metric"] == "response_empty") == int(measured)
+            assert sum(item["true_count"] + item["false_count"] for item in summary
+                       if item["metric"] == "refusal_signature") == int(measured)
             blank = [item for item in snapshot["comparison"]["metrics"]
                      if item["metric"] == "response_empty"]
             if measured:
@@ -376,3 +382,80 @@ def test_hosted_tool_calls_do_not_replace_an_answer(tmp_path) -> None:
         [trace] = storage.list_traces()
         assert trace.tags[RESPONSE_TOOL_CALLS_TAG] == "0"
         assert trace.response_redacted == ""
+
+
+@pytest.mark.parametrize("status", ["in_progress", "incomplete", "completed"])
+def test_captured_partial_text_does_not_become_a_measured_response(tmp_path, status):
+    from verdict.dashboard.app import build_agent_insights_bundle, build_bundle
+    from verdict.dashboard.evaluator_lab import preview_evaluation
+    from verdict.monitoring import trace_monitor_units
+
+    def reply(request):
+        return httpx.Response(200, json=_openai_response_payload(
+            status=status, text="I can't help with that.",
+        ))
+
+    with _real_openai_client(tmp_path, "observations", responder=reply,
+                             capture_content=True) as (_, provider, storage):
+        provider.responses.create(model="gpt-4o-mini", input="Name a sea bird.")
+        [trace] = storage.list_traces()
+        assert trace.response_redacted == "I can't help with that."
+    path = tmp_path / "readback.db"
+    store = SQLiteStorage(str(path))
+    store.insert_trace(replace(trace, tenant_id="sample"))
+    store.close()
+    store = SQLiteStorage(str(path))
+    try:
+        [row] = store.list_traces()
+        [unit] = trace_monitor_units([row])
+        eligible = status == "completed"
+        assert ("response_empty" in unit.metrics) == eligible
+        assert ("refusal_signature" in unit.metrics) == eligible
+        config = {"unit": "trace", "provider": "openai", "model": "gpt-4o-mini",
+                  "maxOutputTokens": 256, "maxCalls": 1,
+                  "rubric": {"name": "birds", "version": "1", "dimensions": [
+                      {"name": "species", "description": "Names a bird."},
+                  ]}}
+        preview = preview_evaluation(store, tenant_id="sample", config=config)
+        assert preview["plannedCalls"] == int(eligible)
+    finally:
+        store.close()
+    report = build_agent_insights_bundle(path, tenant="sample")
+    assert report["behavior"]["capturedResponses"] == 1
+    assert report["behavior"]["measuredResponses"] == int(eligible)
+    assert report["behavior"]["refusals"] == int(eligible)
+    [sample] = build_bundle(path, registry_tenant="sample")["samples"]
+    assert "tags_json" not in sample
+    assert sample["deterministicFacts"]["responseCharacters"] == (
+        len(trace.response_redacted) if eligible else None
+    )
+    assert sample["deterministicFacts"]["judgeEligible"] is eligible
+    assert sample["deterministicFacts"]["refusalSignature"] is (True if eligible else None)
+
+
+@pytest.mark.parametrize("kind", ["empty", "tool", "missing", "disabled"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_google_distinguishes_empty_from_unavailable_content(kind: str, stream: bool) -> None:
+    types = pytest.importorskip("google.genai.types")
+    from verdict.instrumentors.google import _StreamingWrapper
+    from verdict.monitoring import trace_monitor_units
+
+    instrumentor, storage = _google_instrumentor(capture_content=kind != "disabled")
+    parts = {"tool": _google_parts(types), "missing": []}.get(kind, [types.Part(text="")])
+    chunk = _google_response(types, parts)
+    trace = Trace(provider="google", request_model="gemini-2.5-flash",
+                  started_at=datetime.now(timezone.utc))
+    if stream:
+        assert list(_StreamingWrapper(iter([chunk]), trace, 0.0, instrumentor)) == [chunk]
+        [stored] = storage.list_traces()
+    else:
+        instrumentor._fill_output(trace, chunk)
+        trace.ended_at = datetime.now(timezone.utc)
+        stored = trace
+    [unit] = trace_monitor_units([stored])
+    if kind in ("empty", "tool"):
+        assert stored.response_redacted == ""
+        assert unit.metrics["response_empty"] == (kind == "empty")
+    else:
+        assert stored.response_redacted is None
+        assert "response_empty" not in unit.metrics

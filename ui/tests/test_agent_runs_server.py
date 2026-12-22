@@ -537,7 +537,7 @@ def test_read_only_dashboard_reports_legacy_analysis_without_revision_column(tmp
     storage.save_deterministic_analysis_run(DeterministicAnalysisRun(
         analysis_id="a" * 64, tenant_id="local", scope_key="agent-and-trace",
         cutoff=now, completed_at=now, status=AnalysisRunStatus.COMPLETED,
-        analyzer_version="agent-insights-v6", input_fingerprint="b" * 64,
+        analyzer_version="agent-insights-v7", input_fingerprint="b" * 64,
         result={"schema": "agent-insights-v2", "scope": {"availableRuns": 0,
             "analyzedRuns": 0, "complete": True, "traces": {"available": 0,
                 "analyzed": 0, "complete": True}}},
@@ -553,7 +553,8 @@ def test_read_only_dashboard_reports_legacy_analysis_without_revision_column(tmp
     assert coverage["needsRefresh"] is True
 
 
-def test_previous_analyzer_is_not_current_after_finding_semantics_change(tmp_path):
+@pytest.mark.parametrize("old_version", ["agent-insights-v5", "agent-insights-v6"])
+def test_previous_analyzer_is_not_current_after_finding_semantics_change(tmp_path, old_version):
     path = tmp_path / "old-outcomes.db"
     url = f"sqlite:///{path}"
     storage = SQLiteStorage(str(path))
@@ -561,7 +562,7 @@ def test_previous_analyzer_is_not_current_after_finding_semantics_change(tmp_pat
     storage.save_deterministic_analysis_run(DeterministicAnalysisRun(
         analysis_id="a" * 64, tenant_id="local", scope_key="agent-and-trace",
         cutoff=now, completed_at=now, status=AnalysisRunStatus.COMPLETED,
-        analyzer_version="agent-insights-v5", input_fingerprint="b" * 64,
+        analyzer_version=old_version, input_fingerprint="b" * 64,
         result={"schema": "agent-insights-v2", "reliability": {
             "traceOutcomes": {"succeeded": 1},
         }},
@@ -571,7 +572,7 @@ def test_previous_analyzer_is_not_current_after_finding_semantics_change(tmp_pat
         "schema": "agent-insights-v2", "reliability": {"traceOutcomes": {}},
     })
     assert current["analysisState"]["status"] == "never_run"
-    assert current["analysisState"]["analyzerVersion"] == "agent-insights-v6"
+    assert current["analysisState"]["analyzerVersion"] == "agent-insights-v7"
     assert current["reliability"]["traceOutcomes"] == {}
 
     async def request_data():
@@ -611,7 +612,7 @@ def test_saved_insights_with_redacted_distinct_calls_has_no_loop_finding(tmp_pat
     result, saved, run = asyncio.run(check_path())
     assert result.status_code == saved.status_code == run.status_code == 200
     assert result.json() == saved.json()
-    assert result.json()["analysisState"]["analyzerVersion"] == "agent-insights-v6"
+    assert result.json()["analysisState"]["analyzerVersion"] == "agent-insights-v7"
     assert not any(row["code"] == "possible_tool_loop" for row in saved.json()["findings"])
     assert len([event for event in run.json()["events"] if event["type"] == "tool_call"]) == 4
 
@@ -2739,7 +2740,7 @@ def test_incompatible_persisted_insights_are_not_served_as_current(tmp_path):
     assert insights_response.status_code == 200
     assert data_response.status_code == 200
     assert result["analysisState"]["status"] == "never_run"
-    assert result["analysisState"]["analyzerVersion"] == "agent-insights-v6"
+    assert result["analysisState"]["analyzerVersion"] == "agent-insights-v7"
     assert result["schema"] == "agent-insights-v2"
     assert "comparisons" not in result
     assert data_response.json()["coverage"]["deterministicAnalysis"] == {
@@ -3114,7 +3115,7 @@ def test_snapshot_from_the_previous_analyzer_version_is_recomputed_on_unchanged_
 
     assert builds == [1]
     assert result["analysisState"]["status"] == "completed"
-    assert result["analysisState"]["analyzerVersion"] == "agent-insights-v6"
+    assert result["analysisState"]["analyzerVersion"] == "agent-insights-v7"
     assert result["performance"]["agentTurnListPriceUsd"] == 0.5
 
 

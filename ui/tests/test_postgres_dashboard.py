@@ -831,7 +831,7 @@ def test_postgres_read_only_dashboard_reports_legacy_analysis_without_revision_c
         run = DeterministicAnalysisRun(
             analysis_id="a" * 64, tenant_id="local", scope_key="agent-and-trace",
             cutoff=now, completed_at=now, status=AnalysisRunStatus.COMPLETED,
-            analyzer_version="agent-insights-v6", input_fingerprint="b" * 64,
+            analyzer_version="agent-insights-v7", input_fingerprint="b" * 64,
             result={"schema": "agent-insights-v2", "scope": {"availableRuns": 0,
                 "analyzedRuns": 0, "complete": True, "traces": {"available": 0,
                     "analyzed": 0, "complete": True}}},
@@ -1047,7 +1047,7 @@ def test_postgres_concurrent_same_identity_recheck_repoints_current(monkeypatch)
             storage = PostgresStorage(DSN, min_pool=1, max_pool=2)
             try:
                 assert storage.get_latest_deterministic_analysis_run(
-                    tenant, "agent-and-trace", analyzer_version="agent-insights-v6",
+                    tenant, "agent-and-trace", analyzer_version="agent-insights-v7",
                 ).analysis_id == newer["analysisState"]["analysisId"]
             finally:
                 storage.close()
@@ -1060,7 +1060,7 @@ def test_postgres_concurrent_same_identity_recheck_repoints_current(monkeypatch)
     storage = PostgresStorage(DSN, min_pool=1, max_pool=2)
     try:
         assert storage.get_latest_deterministic_analysis_run(
-            tenant, "agent-and-trace", analyzer_version="agent-insights-v6",
+            tenant, "agent-and-trace", analyzer_version="agent-insights-v7",
         ).analysis_id == returned["analysisState"]["analysisId"]
     finally:
         storage._exec("DELETE FROM deterministic_analysis_runs WHERE tenant_id=%s", (tenant,))
