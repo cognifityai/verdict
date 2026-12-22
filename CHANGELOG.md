@@ -6,6 +6,8 @@ the product is refined.
 
 ## [Unreleased]
 
+## [0.1.0b9] - 2026-12-21
+
 ### Added
 
 - Expanded Claude Code turns show the largest recorded input context of one
