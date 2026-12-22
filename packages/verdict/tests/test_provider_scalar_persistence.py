@@ -1643,11 +1643,35 @@ def test_real_openai_responses_preserves_single_pass_list_input(
     tmp_path,
     surface,
 ):
+    openai = pytest.importorskip("openai")
+    native_bodies = []
     request_bodies = []
+
+    def native_responder(request):
+        native_bodies.append(json.loads(request.content))
+        return _provider_response(request)
 
     def responder(request):
         request_bodies.append(json.loads(request.content))
         return _provider_response(request)
+
+    def invoke(provider, value):
+        if surface in ("create", "parse"):
+            getattr(provider.responses, surface)(model="gpt-4o-mini", input=value)
+        elif surface == "raw":
+            list(provider.responses.create(model="gpt-4o-mini", input=value, stream=True))
+        else:
+            with provider.responses.stream(model="gpt-4o-mini", input=value) as stream:
+                stream.until_done()
+
+    # SDK helpers can traverse a list before serialization. Verdict must
+    # preserve that native behavior rather than promise an SDK iteration count.
+    native_value = _SinglePassList()
+    with openai.OpenAI(
+        api_key="test", base_url="http://provider.test/v1", max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(native_responder)),
+    ) as native:
+        invoke(native, native_value)
 
     value = _SinglePassList()
     with _real_openai_client(
@@ -1656,30 +1680,16 @@ def test_real_openai_responses_preserves_single_pass_list_input(
         responder=responder,
         capture_content=True,
     ) as (_, provider, storage):
-        if surface in ("create", "parse"):
-            getattr(provider.responses, surface)(
-                model="gpt-4o-mini",
-                input=value,
-            )
-        elif surface == "raw":
-            stream = provider.responses.create(
-                model="gpt-4o-mini",
-                input=value,
-                stream=True,
-            )
-            list(stream)
-        else:
-            with provider.responses.stream(
-                model="gpt-4o-mini",
-                input=value,
-            ) as stream:
-                stream.until_done()
+        invoke(provider, value)
 
-        assert value.iterations == 1
-        assert len(request_bodies) == 1
-        assert request_bodies[0]["input"] == [{"role": "user", "content": "wire@example.com"}]
+        assert value.iterations == native_value.iterations
+        assert len(request_bodies) == len(native_bodies) == 1
+        assert request_bodies == native_bodies
+        assert request_bodies[0]["input"] in (
+            [], [{"role": "user", "content": "wire@example.com"}],
+        )
         [trace] = storage.list_traces()
-        assert trace.prompt_redacted == "<EMAIL>"
+        assert trace.prompt_redacted == ("<EMAIL>" if native_bodies[0]["input"] else "")
 
 
 @pytest.mark.parametrize("surface", ["create", "parse", "raw", "helper"])
@@ -1687,11 +1697,34 @@ async def test_real_async_openai_responses_preserves_single_pass_list_input(
     tmp_path,
     surface,
 ):
+    openai = pytest.importorskip("openai")
+    native_bodies = []
     request_bodies = []
+
+    def native_responder(request):
+        native_bodies.append(json.loads(request.content))
+        return _provider_response(request)
 
     def responder(request):
         request_bodies.append(json.loads(request.content))
         return _provider_response(request)
+
+    async def invoke(provider, value):
+        if surface in ("create", "parse"):
+            await getattr(provider.responses, surface)(model="gpt-4o-mini", input=value)
+        elif surface == "raw":
+            stream = await provider.responses.create(model="gpt-4o-mini", input=value, stream=True)
+            assert [event async for event in stream]
+        else:
+            async with provider.responses.stream(model="gpt-4o-mini", input=value) as stream:
+                await stream.until_done()
+
+    native_value = _SinglePassList()
+    async with openai.AsyncOpenAI(
+        api_key="test", base_url="http://provider.test/v1", max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(native_responder)),
+    ) as native:
+        await invoke(native, native_value)
 
     value = _SinglePassList()
     async with _real_async_openai_client(
@@ -1700,30 +1733,16 @@ async def test_real_async_openai_responses_preserves_single_pass_list_input(
         responder=responder,
         capture_content=True,
     ) as (_, provider, storage):
-        if surface in ("create", "parse"):
-            await getattr(provider.responses, surface)(
-                model="gpt-4o-mini",
-                input=value,
-            )
-        elif surface == "raw":
-            stream = await provider.responses.create(
-                model="gpt-4o-mini",
-                input=value,
-                stream=True,
-            )
-            assert [event async for event in stream]
-        else:
-            async with provider.responses.stream(
-                model="gpt-4o-mini",
-                input=value,
-            ) as stream:
-                await stream.until_done()
+        await invoke(provider, value)
 
-        assert value.iterations == 1
-        assert len(request_bodies) == 1
-        assert request_bodies[0]["input"] == [{"role": "user", "content": "wire@example.com"}]
+        assert value.iterations == native_value.iterations
+        assert len(request_bodies) == len(native_bodies) == 1
+        assert request_bodies == native_bodies
+        assert request_bodies[0]["input"] in (
+            [], [{"role": "user", "content": "wire@example.com"}],
+        )
         [trace] = storage.list_traces()
-        assert trace.prompt_redacted == "<EMAIL>"
+        assert trace.prompt_redacted == ("<EMAIL>" if native_bodies[0]["input"] else "")
 
 
 @pytest.mark.parametrize("surface", ["create", "helper"])
