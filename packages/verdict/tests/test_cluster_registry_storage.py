@@ -17,6 +17,8 @@ from verdict.schema import (
 from verdict.storage.memory import InMemoryStorage
 from verdict.storage.sqlite import SQLiteStorage
 
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
 
 @pytest.fixture(params=["memory", "sqlite"])
 def registry_storage(request, tmp_path):
@@ -447,7 +449,7 @@ def test_registry_cluster_judgment_reads_follow_versioned_assignment(
 ) -> None:
     registry_storage.insert_trace(Trace(trace_id="trace-1", tenant_id="tenant-a"))
     registry_storage.insert_cluster_preview(*_preview())
-    registry_storage.insert_judgment(Judgment(trace_id="trace-1"))
+    insert_current_judgment(registry_storage, Judgment(trace_id="trace-1"))
 
     rows = registry_storage.list_judgments_for_registry_cluster(
         "tenant-a", "version-1", "cluster-billing"

@@ -57,6 +57,7 @@ print("✓ schema")
 # ---- 3. storage (memory + sqlite) -----------------------------------------
 from verdict.storage.memory import InMemoryStorage
 from verdict.storage.sqlite import SQLiteStorage
+from verdict.trace_facts import trace_evaluation_fingerprint
 
 for label, storage in [("memory", InMemoryStorage()), ("sqlite", SQLiteStorage(":memory:"))]:
     storage.insert_trace(Trace(trace_id="a", cluster_id="c1", tenant_id="t1"))
@@ -68,6 +69,7 @@ for label, storage in [("memory", InMemoryStorage()), ("sqlite", SQLiteStorage("
     assert len(storage.list_traces(tenant_id="t1", cluster_id="c1")) == 1
     j = Judgment(
         trace_id="a",
+        evaluated_trace_fingerprint=trace_evaluation_fingerprint(storage.get_trace("a")),
         judge_models=["x"],
         dimensions=[DimensionScore(name="g", verdict=Verdict.PASS, judge_model="x")],
     )

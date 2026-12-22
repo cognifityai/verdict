@@ -48,6 +48,7 @@ from verdict.dashboard.local_history_page import (
 from verdict.dashboard.query import PostgresSession as _PostgresSession
 from verdict.dashboard.query import QuerySession as _QuerySession
 from verdict.dashboard.query import SQLiteSession as _SQLiteSession
+from verdict.dashboard.query import current_judgments_relation
 from verdict.dashboard.recommendations import run_recommendations
 from verdict.dashboard.registry import (
     RegistryNotFoundError,
@@ -1259,10 +1260,7 @@ def build_agent_runs_bundle(
         latest_judgment_status: dict[str, tuple[tuple[str, str], str]] = {}
         if (evaluator_fingerprint is not None and runs
                 and session.table_exists("judgments") and session.table_exists("traces")):
-            judgment_source = (
-                "current_judgments" if session.table_exists("current_judgments")
-                else "judgments"
-            )
+            judgment_source = current_judgments_relation(session)
             trace_scope, trace_scope_params = _trace_tenant_scope(
                 tenant, session.columns("traces"), alias="t",
             )
@@ -1608,10 +1606,7 @@ def build_agent_run_detail(
         )
         judgment_summaries: dict[str, dict[str, object]] = {}
         if session.table_exists("judgments"):
-            judgment_source = (
-                "current_judgments" if session.table_exists("current_judgments")
-                else "judgments"
-            )
+            judgment_source = current_judgments_relation(session)
             columns = session.columns("judgments")
             dimensions_column = (
                 "dimensions_json" if "dimensions_json" in columns else "dimensions"
@@ -3752,8 +3747,7 @@ def _build(
             isinstance(tags, dict) and "verdict.workload" in tags
         )
         workload = tags.get("verdict.workload") if isinstance(tags, dict) else None
-        if (r["ended_at"] is not None and workload not in {"judge", "paired_replay"}
-                and not (registry_tenant == LOCAL_TENANT and r["tenant_id"] == "")):
+        if r["ended_at"] is not None and workload not in {"judge", "paired_replay"}:
             monitor_eligible_calls += 1
         group = workload if workload in {"agent", "judge"} else "unclassified"
         if workload != "judge":
@@ -3856,9 +3850,7 @@ def _build(
         trace_columns,
         alias="t",
     )
-    judgment_source = (
-        "current_judgments" if _table_exists(cur, "current_judgments") else "judgments"
-    )
+    judgment_source = current_judgments_relation(cur)
     judgment_rows = (
         cur.execute(
             f"SELECT j.* FROM {judgment_source} AS j "

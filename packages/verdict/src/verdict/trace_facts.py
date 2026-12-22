@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from verdict.schema import Trace
 from verdict.structural import (
     count_hedges,
     is_apology_start,
@@ -115,6 +116,26 @@ def trace_judge_evidence_digest(*, error: object, prompt: object, response: obje
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def trace_evaluation_owner_prefix(tenant_id: str | None) -> str:
+    """Versioned ownership binding for safe inspection of stale judgments."""
+    owner = "__verdict_local__" if tenant_id in (None, "") else tenant_id
+    return "trace-evidence-v2:" + hashlib.sha256(owner.encode()).hexdigest() + ":"
+
+
+def trace_evaluation_fingerprint(trace: Trace) -> str:
+    """Identify the owner and exact generic response-judge inputs/eligibility.
+
+    Usage, model metadata and raw context are not inputs to this evaluation.
+    The separate owner token lets history remain scoped after content changes.
+    """
+    evidence = trace_judge_evidence_digest(
+        error=trace.error, prompt=trace.prompt_redacted, response=trace.response_redacted,
+    )
+    payload = [trace.trace_id, evidence, trace.ended_at is not None]
+    content = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    return trace_evaluation_owner_prefix(trace.tenant_id) + content
 
 
 def deterministic_trace_facts(

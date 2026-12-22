@@ -84,6 +84,8 @@ from verdict.trace import span
 from verdict_eval.cluster_registry import ClusterRegistryService
 from verdict_eval.clustering_strategies import FitConfig
 
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
 DSN, POSTGRES_SKIP_REASON = validate_test_dsn(
     os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
     allow_any_database=os.environ.get("VERDICT_TEST_POSTGRES_ALLOW_ANY_DB") == "1",
@@ -863,7 +865,7 @@ def test_live_postgres_adds_progress_column_to_pre_progress_schema():
             connection.execute("ALTER TABLE agent_turns DROP COLUMN progress_redacted")
             connection.execute(
                 "DELETE FROM verdict_schema_migrations "
-                "WHERE name='schema_2026_11_02_turn_progress'"
+                "WHERE name IN ('schema_2026_11_02_turn_progress','schema_trace_evaluation_evidence_v2')"
             )
 
         reopened = PostgresStorage(scoped_dsn, min_pool=1, max_pool=1)
@@ -1951,26 +1953,26 @@ def test_live_postgres_latest_evaluator_judgments_are_scoped_and_latest_wins():
                 ended_at=now + timedelta(seconds=index + 1),
                 prompt_redacted="request", response_redacted="response",
             ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"old-{suffix}", trace_id=trace_ids[0], created_at=now,
             evaluator_provider="openai", judge_models=["judge"],
             evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
             dimensions=[DimensionScore("quality", Verdict.PASS)],
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"new-{suffix}", trace_id=trace_ids[0],
             created_at=now + timedelta(seconds=1),
             evaluator_provider="openai", judge_models=["judge"],
             evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
             status=JudgmentStatus.ERROR, error="judge unavailable",
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"other-{suffix}", trace_id=trace_ids[1], created_at=now,
             evaluator_provider="openai", judge_models=["other"],
             evaluator_fingerprint="b" * 64, expected_dimensions=["quality"],
             dimensions=[DimensionScore("quality", Verdict.FAIL)],
         ))
-        storage.insert_judgment(Judgment(
+        insert_current_judgment(storage, Judgment(
             judgment_id=f"foreign-{suffix}", trace_id=trace_ids[2], created_at=now,
             evaluator_provider="openai", judge_models=["judge"],
             evaluator_fingerprint=fingerprint, expected_dimensions=["quality"],
@@ -2176,7 +2178,7 @@ def test_live_postgres_health_is_scoped_before_dashboard_limit():
             for tenant_id in ("customer-a", "customer-b"):
                 trace = Trace(tenant_id=tenant_id, provider="openai")
                 storage.insert_trace(trace)
-                storage.insert_judgment(Judgment(
+                insert_current_judgment(storage, Judgment(
                     trace_id=trace.trace_id,
                     evaluator_provider="fake",
                     evaluator_fingerprint=fingerprint,
@@ -2296,7 +2298,7 @@ def test_live_postgres_round_trip_and_mutation_contracts():
             evaluator_fingerprint=fingerprint,
             expected_dimensions=["quality"],
         )
-        storage.insert_judgment(judgment)
+        insert_current_judgment(storage, judgment)
         [persisted_judgment] = storage.list_judgments_for_cluster(trace.cluster_id)
         assert storage.has_completed_judgment(trace_id, fingerprint) is True
         assert storage.has_completed_judgment(trace_id, "missing") is False

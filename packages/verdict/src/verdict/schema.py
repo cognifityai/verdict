@@ -15,6 +15,13 @@ from enum import Enum
 from typing import Any
 from uuid import uuid4
 
+
+def trace_tenant_matches(stored: str | None, requested: str) -> bool:
+    """Match a scoped owner, including legacy unscoped local provider calls."""
+    return stored == requested or (
+        requested == "__verdict_local__" and stored in (None, "")
+    )
+
 # ---------------------------------------------------------------------------
 # OpenTelemetry GenAI semconv attribute name constants
 # (gated experimental as of mid-2026 — track open-telemetry/semantic-conventions)

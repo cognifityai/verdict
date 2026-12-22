@@ -1,3 +1,4 @@
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -22,6 +23,8 @@ from verdict.schema import (
 from verdict.storage import InMemoryStorage, SQLiteStorage
 from verdict_eval.cluster_registry import ClusterRegistryService
 from verdict_eval.clustering_strategies import FitConfig
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 NOW = datetime(2026, 9, 5, tzinfo=timezone.utc)
 TENANT = "__verdict_local__"
@@ -76,19 +79,19 @@ def test_input_projection_uses_one_evaluator_and_frozen_cluster_version(storage)
         ended_at=NOW + timedelta(seconds=1),
         response_redacted="foreign",
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="selected", trace_id="trace-a",
         evaluator_provider="anthropic", judge_models=["judge"],
         evaluator_fingerprint=selected, expected_dimensions=["quality"],
         dimensions=[DimensionScore("quality", Verdict.PASS)],
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="foreign", trace_id="foreign",
         evaluator_provider="anthropic", judge_models=["judge"],
         evaluator_fingerprint=selected, expected_dimensions=["quality"],
         dimensions=[DimensionScore("quality", Verdict.FAIL)],
     ))
-    storage.insert_judgment(Judgment(
+    insert_current_judgment(storage, Judgment(
         judgment_id="other", trace_id="trace-a",
         evaluator_provider="anthropic", judge_models=["other"],
         evaluator_fingerprint="b" * 64, expected_dimensions=["quality"],

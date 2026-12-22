@@ -120,6 +120,38 @@ class AuditProvider(_IdentityOnlyProvider):
                                   finish_reason=self.finish_reason)
 
 
+@pytest.mark.parametrize("wrap", [
+    lambda text: "{} " + text,
+    lambda text: "[] " + text,
+    lambda text: "42 " + text,
+    lambda text: text + " null",
+    lambda text: text + ' "another value"',
+    lambda text: text + "]",
+    lambda text: "```json\n" + text + " true\n```",
+])
+def test_extra_audit_values_are_persisted_errors_without_another_attempt(reliability_store, wrap):
+    store, url = reliability_store
+    store.replace_agent_run_bundle(history_bundle())
+    config = audit_config()
+    preview = preview_scoped(store, tenant="local", config=config, storage_url=url)
+    reply = json.dumps(audit_reply(preview["evidencePreview"]))
+
+    class RawProvider(AuditProvider):
+        def complete(self, request):
+            self.calls += 1
+            return CompletionResponse(text=wrap(reply), input_tokens=1, output_tokens=1)
+
+    provider = RawProvider(None)
+    result = run_audit(store, url, config, provider)
+    assert result["status"] == "error"
+    assert result["dimensions"] == []
+    assert run_audit(store, url, config, provider) == result
+    assert provider.calls == 1
+    saved = ControlStore(url).history("local", "scoped_evaluation", result["resultId"])[0]["payload"]
+    assert saved["status"] == "error"
+    assert saved["dimensions"] == []
+
+
 @pytest.fixture(params=["sqlite", "postgres"])
 def reliability_store(request, tmp_path):
     if request.param == "sqlite":

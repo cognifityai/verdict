@@ -1,3 +1,4 @@
+
 import json
 import random
 import re
@@ -15,6 +16,8 @@ from verdict.redaction import (
     sanitize_error_text,
     sanitize_trace,
 )
+
+from packages.verdict.tests.judgment_fixtures import insert_current_judgment
 
 
 def test_redact_messages_string_content():
@@ -1278,7 +1281,7 @@ def test_json_escaped_provider_key_is_removed_from_content_fields_before_sqlite_
     storage.insert_span(SpanRecord(span_id="span", trace_id="trace", tenant_id="local",
                                    started_at=now, ended_at=now, error=encoded,
                                    attributes={r"\u0073k-proj-GGGGGGGGGGGGGGGGGGGGGGGG": "x"}))
-    storage.insert_judgment(Judgment(trace_id="trace", error=encoded, dimensions=[
+    insert_current_judgment(storage, Judgment(trace_id="trace", error=encoded, dimensions=[
         DimensionScore(name="quality", verdict=Verdict.FAIL, reasoning=encoded)]))
     source = SourceSession("source", "local", "synthetic", "a" * 64, now, now)
     run = AgentRun("run", "source", "local", now, ExecutionStatus.COMPLETED, now)

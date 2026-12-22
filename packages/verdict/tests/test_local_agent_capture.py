@@ -32,6 +32,7 @@ from verdict.schema import JudgmentStatus
 from verdict.storage import BufferedStorage, InMemoryStorage, SQLiteStorage
 from verdict.telemetry.cli import main
 from verdict.telemetry.local_agents import capture_local_agents
+from verdict.trace_facts import trace_evaluation_fingerprint
 
 
 def _write_jsonl(path: Path, records: list[dict[str, object]]) -> None:
@@ -368,7 +369,6 @@ def test_legacy_source_revision_without_counts_cannot_prove_whole_run_coverage()
 def test_recent_trace_fingerprint_uses_instant_not_display_timezone() -> None:
     from datetime import timedelta, timezone
 
-    from verdict.local_recent_facts import trace_evidence_fingerprint
     from verdict.schema import Operation, Trace
 
     observed = datetime.fromisoformat("2026-08-30T11:00:02+00:00")
@@ -934,7 +934,7 @@ def test_claude_reimport_reclassifies_previous_automatic_request(
                 )
             old_judgment = Judgment(
                 trace_id=notice_trace_id, evaluator_fingerprint="a" * 64,
-                evaluated_trace_fingerprint=trace_evidence_fingerprint(old_trace),
+                evaluated_trace_fingerprint=trace_evaluation_fingerprint(old_trace),
             )
             storage.insert_judgment(old_judgment)
             assert storage.list_judgments_for_trace(notice_trace_id)
@@ -1051,14 +1051,14 @@ def test_claude_reimport_reclassifies_previous_automatic_request(
             assert storage.list_judgments_for_trace(notice_trace_id) == []
             late_result = Judgment(
                 trace_id=notice_trace_id, evaluator_fingerprint="b" * 64,
-                evaluated_trace_fingerprint=trace_evidence_fingerprint(old_trace),
+                evaluated_trace_fingerprint=trace_evaluation_fingerprint(old_trace),
             )
             storage.insert_judgment(late_result)
             assert storage.list_judgments_for_trace(notice_trace_id) == []
             storage.insert_judgment(Judgment(
                 trace_id=notice_trace_id, status=JudgmentStatus.ERROR,
                 evaluator_fingerprint="c" * 64,
-                evaluated_trace_fingerprint=trace_evidence_fingerprint(old_trace),
+                evaluated_trace_fingerprint=trace_evaluation_fingerprint(old_trace),
             ))
             storage.insert_judgment(Judgment(
                 trace_id=notice_trace_id, evaluator_fingerprint="d" * 64,
@@ -3710,7 +3710,7 @@ def test_claude_recent_model_call_enriches_same_fact_and_trace_on_append(
     assert initial_trace.output_tokens is None
     old_judgment = Judgment(trace_id=initial_trace.trace_id,
                             evaluator_fingerprint="a" * 64,
-                            evaluated_trace_fingerprint=trace_evidence_fingerprint(initial_trace))
+                            evaluated_trace_fingerprint=trace_evaluation_fingerprint(initial_trace))
     storage.insert_judgment(old_judgment)
     assert storage.list_judgments_for_trace(initial_trace.trace_id)[0].judgment_id == (
         old_judgment.judgment_id
@@ -3742,7 +3742,7 @@ def test_claude_recent_model_call_enriches_same_fact_and_trace_on_append(
         ).fetchone() is not None
     current_judgment = Judgment(trace_id=trace.trace_id,
                                 evaluator_fingerprint="a" * 64,
-                                evaluated_trace_fingerprint=trace_evidence_fingerprint(trace))
+                                evaluated_trace_fingerprint=trace_evaluation_fingerprint(trace))
     storage.insert_judgment(current_judgment)
     assert [item.judgment_id for item in storage.list_judgments_for_trace(
         trace.trace_id
@@ -3795,7 +3795,7 @@ def test_claude_model_fact_enrichment_after_window_moves(
     [initial_trace] = storage.list_traces(tenant_id="local", limit=2_000)
     old_judgment = Judgment(
         trace_id=initial_trace.trace_id, evaluator_fingerprint="a" * 64,
-        evaluated_trace_fingerprint=trace_evidence_fingerprint(initial_trace),
+        evaluated_trace_fingerprint=trace_evaluation_fingerprint(initial_trace),
     )
     storage.insert_judgment(old_judgment)
     for index in range(60):
@@ -3831,7 +3831,7 @@ def test_claude_model_fact_enrichment_after_window_moves(
     assert storage.list_judgments_for_trace(trace.trace_id) == []
     current_judgment = Judgment(
         trace_id=trace.trace_id, evaluator_fingerprint="a" * 64,
-        evaluated_trace_fingerprint=trace_evidence_fingerprint(trace),
+        evaluated_trace_fingerprint=trace_evaluation_fingerprint(trace),
     )
     storage.insert_judgment(current_judgment)
     assert [item.judgment_id for item in storage.list_judgments_for_trace(

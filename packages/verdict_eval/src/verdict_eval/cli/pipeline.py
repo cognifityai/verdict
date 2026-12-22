@@ -35,7 +35,12 @@ from verdict.redaction import redact_structure
 
 
 def _safe_stored_trace(trace) -> bool:
-    return all(redact_structure(value) == value for value in (
+    from verdict.trace_facts import trace_evidence_reason
+
+    return trace_evidence_reason(
+        error=trace.error, prompt=trace.prompt_redacted, response=trace.response_redacted,
+        ended_at=trace.ended_at,
+    ) is None and all(redact_structure(value) == value for value in (
         trace.prompt_redacted, trace.response_redacted,
     ) if value is not None)
 
@@ -684,15 +689,16 @@ def _run(args) -> int:
             not _safe_stored_trace(current)):
             skipped_changed += 1
             continue
-        try:
-            from verdict.local_recent_facts import trace_evidence_fingerprint
+        from verdict.trace_facts import trace_evaluation_fingerprint
 
+        evidence_fingerprint = trace_evaluation_fingerprint(current)
+        try:
             j = judge.judge(
                 query=current.prompt_redacted or "",
                 response=current.response_redacted or "",
                 trace_id=t.trace_id,
             )
-            j.evaluated_trace_fingerprint = trace_evidence_fingerprint(current)
+            j.evaluated_trace_fingerprint = evidence_fingerprint
             storage.insert_judgment(j)
             judged += 1
         except Exception as e:
@@ -704,7 +710,7 @@ def _run(args) -> int:
                     trace_id=t.trace_id,
                     status=JudgmentStatus.ERROR,
                     error=safe_error,
-                    evaluated_trace_fingerprint=trace_evidence_fingerprint(current),
+                    evaluated_trace_fingerprint=evidence_fingerprint,
                     **current_evaluator,
                 )
             )

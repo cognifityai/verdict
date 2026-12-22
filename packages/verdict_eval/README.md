@@ -161,6 +161,13 @@ fixed-window rows written by older releases remain readable through the Python
 storage API but are excluded from `/api/data` and the UI because they have no
 tenant owner.
 
+Provider-call reuse also requires the exact evidence identity originally
+judged. Changed request/answer content makes an earlier result historical;
+usage-only updates do not. Unfinished or failed calls are excluded. Existing
+unbound judgments remain stored but cannot suppress a new evaluation. See
+[current provider-call judgments](../../docs/EVALUATION_RELIABILITY.md#current-provider-call-judgments)
+for migration and bounded history inspection.
+
 ## Calibration
 
 Calibrate judges on held-out examples from the workload where they will be

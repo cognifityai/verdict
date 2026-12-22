@@ -44,6 +44,18 @@ class QuerySession(Protocol):
     def content_bearing_predicate(self, trace_alias: str) -> str: ...
 
 
+def current_judgments_relation(session: QuerySession) -> str:
+    """Fail closed until the storage-owned evidence migration has committed.
+
+    Dashboard sessions are read-only. An older view can expose unbound results;
+    the trace column and universal view are installed in one storage transaction.
+    """
+    if ("evaluation_fingerprint" in session.columns("traces")
+            and session.table_exists("current_judgments")):
+        return "current_judgments"
+    return "(SELECT * FROM judgments WHERE 1=0)"
+
+
 _PYTHON_STRIP_CODEPOINTS = (
     0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
     0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
