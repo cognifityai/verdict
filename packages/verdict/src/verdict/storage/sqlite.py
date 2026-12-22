@@ -169,6 +169,7 @@ from verdict.storage.turn_tool_evidence import (
 )
 from verdict.trace_facts import (
     TERMINAL_REASON_SQL,
+    response_marker_updates,
     trace_evaluation_fingerprint,
     trace_evaluation_owner_prefix,
 )
@@ -1592,6 +1593,14 @@ class SQLiteStorage:
                     input_tokens      = excluded.input_tokens,
                     output_tokens     = excluded.output_tokens,
                     finish_reason     = excluded.finish_reason,
+                    tags_json = CASE
+                        WHEN :response_markers='{}' THEN traces.tags_json
+                        WHEN traces.tags_json IS NULL THEN :response_markers
+                        WHEN json_valid(traces.tags_json) THEN CASE
+                            WHEN json_type(traces.tags_json)='object'
+                            THEN json_patch(traces.tags_json, :response_markers)
+                            ELSE traces.tags_json END
+                        ELSE traces.tags_json END,
                     error             = excluded.error,
                     latency_ms        = excluded.latency_ms,
                     prompt_redacted   = excluded.prompt_redacted,
@@ -1631,6 +1640,7 @@ class SQLiteStorage:
                     "user_id_hash": trace.user_id_hash,
                     "cluster_id": trace.cluster_id,
                     "tags_json": json.dumps(trace.tags),
+                    "response_markers": json.dumps(response_marker_updates(trace.tags)),
                     "cost_usd": trace.cost_usd,
                     "analysis_started_at_us": trace.analysis_started_at_us,
                     "analysis_started_at_state": trace.analysis_started_at_state,
