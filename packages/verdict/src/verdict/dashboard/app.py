@@ -71,6 +71,7 @@ from verdict.evidence import (
 )
 from verdict.local_source_revision import (
     local_scope_partial,
+    safe_input_peak,
     validate_latest_source_sample,
     verified_recent_findings,
 )
@@ -1723,6 +1724,10 @@ def build_agent_run_detail(
                 "truncated": resolved_event_offset + len(shown) < available,
             },
         }
+        for row, turn, item in zip(page["turns"], shown_turns, detail["turns"], strict=True):
+            peak = safe_input_peak(row.get("local_peak_input_tokens"), turn)
+            if peak is not None:
+                item["tokenUsage"]["peakInputContextTokens"] = peak
         for event in detail["events"]:
             event["issueCode"] = recorded_event_issue(
                 event["type"], event["status"], event["attributes"],
