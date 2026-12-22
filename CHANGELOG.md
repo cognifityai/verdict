@@ -8,6 +8,10 @@ the product is refined.
 
 ### Changed
 
+- Following a recorded event link reveals its evidence in the historical
+  prefix. Evaluator Lab opens judged calls for the selected evaluator without
+  requiring a reload.
+
 - Local SDK calls without an explicit tenant can be previewed and evaluated in
   the local dashboard. Named tenants remain isolated.
 - Provider-call judgments are current only for the owner and request/answer
