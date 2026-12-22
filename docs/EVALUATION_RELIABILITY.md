@@ -75,7 +75,11 @@ are excluded from scoped current/history APIs until evaluated again.
 
 Migrations derive identities for existing traces without assigning identities
 to old judgments. The read-only dashboard withholds current scores from a store
-whose evidence migration has not committed; it never migrates a store on read.
+whose evidence migration has not committed. Opening or refreshing the dashboard
+never initializes the evaluation schema or restores invalidated fingerprints.
+The control review queue also withholds current results until migration.
+Existing schedules, monitor snapshots and their rebootstrap status remain
+readable. Missing optional tables do not trigger setup during a GET.
 Initialize the store with the new `SQLiteStorage(path)` or `PostgresStorage(dsn)`
 adapter explicitly before relying on current scores, then reevaluate unbound
 legacy results. Earlier SDK writers can still capture into the shared store;

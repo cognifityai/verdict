@@ -31,12 +31,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from verdict.analysis import analyze_agent_run, outcome_reported, recorded_event_issue
-from verdict.analysis_records import analysis_run_from_json
 from verdict.cluster_health import UNCLUSTERED_ID, assess_cluster_health
 from verdict.dashboard import agent_evidence_queries
 from verdict.dashboard.analysis_service import (
-    ANALYZER_VERSION,
-    SCOPE_KEY,
+    latest_analysis,
     read_latest_analysis,
     run_analysis,
 )
@@ -3580,55 +3578,30 @@ def _analysis_coverage(
         "complete": False,
         "needsRefresh": False,
     }
-    if _table_exists(cur, "deterministic_analysis_runs"):
-        revision_select = (
-            "r.verified_revision" if "verified_revision" in cur.columns(
-                "deterministic_analysis_runs"
-            ) else "NULL AS verified_revision"
-        )
-        row = None
-        if _table_exists(cur, "deterministic_analysis_current"):
-            row = cur.execute(
-                f"""SELECT r.payload_json, {revision_select} FROM deterministic_analysis_current c
-                   JOIN deterministic_analysis_runs r ON r.analysis_id=c.analysis_id
-                   WHERE c.tenant_id=? AND c.scope_key=? AND c.analyzer_version=?""",  # nosec B608 -- fixed projection from schema introspection
-                (tenant, SCOPE_KEY, ANALYZER_VERSION),
-            ).fetchone()
-        if row is None:
-            # Pre-pointer records retain their original completion-time order.
-            row = cur.execute(
-                f"""SELECT r.payload_json, {revision_select} FROM deterministic_analysis_runs r
-                   WHERE tenant_id=? AND scope_key=? AND analyzer_version=?
-                   ORDER BY completed_at DESC, analysis_id DESC LIMIT 1""",  # nosec B608 -- fixed projection from schema introspection
-                (tenant, SCOPE_KEY, ANALYZER_VERSION),
-            ).fetchone()
-        if row is not None:
-            payload = row["payload_json"]
-            if isinstance(payload, dict):
-                payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            persisted = analysis_run_from_json(payload)
-            scope = persisted.result.get("scope", {})
-            trace_scope = scope.get("traces", {}) if isinstance(scope, dict) else {}
-            deterministic = {
-                "status": persisted.status.value,
-                "analysisId": persisted.analysis_id,
-                "completedAt": persisted.completed_at.isoformat(),
-                "availableRuns": scope.get("availableRuns", agent_runs["available"]),
-                "analyzedRuns": scope.get("analyzedRuns", 0),
-                "availableTraces": trace_scope.get(
-                    "available", len(explorer_trace_ids)
-                ),
-                "analyzedTraces": trace_scope.get("analyzed", 0),
-                "complete": bool(
-                    scope.get("complete") and trace_scope.get("complete")
-                ),
-                "needsRefresh": persisted.status.value == "completed" and (
-                    row["verified_revision"] is None
-                    or row["verified_revision"] != evidence_revision
-                    or scope.get("availableRuns") != agent_runs["available"]
-                    or trace_scope.get("available") != total_traces
-                ),
-            }
+    persisted = latest_analysis(cur, tenant)
+    if persisted is not None:
+        scope = persisted.result.get("scope", {})
+        trace_scope = scope.get("traces", {}) if isinstance(scope, dict) else {}
+        deterministic = {
+            "status": persisted.status.value,
+            "analysisId": persisted.analysis_id,
+            "completedAt": persisted.completed_at.isoformat(),
+            "availableRuns": scope.get("availableRuns", agent_runs["available"]),
+            "analyzedRuns": scope.get("analyzedRuns", 0),
+            "availableTraces": trace_scope.get(
+                "available", len(explorer_trace_ids)
+            ),
+            "analyzedTraces": trace_scope.get("analyzed", 0),
+            "complete": bool(
+                scope.get("complete") and trace_scope.get("complete")
+            ),
+            "needsRefresh": persisted.status.value == "completed" and (
+                persisted.verified_revision is None
+                or persisted.verified_revision != evidence_revision
+                or scope.get("availableRuns") != agent_runs["available"]
+                or trace_scope.get("available") != total_traces
+            ),
+        }
     application_trace_ids = set(explorer_trace_ids)
     judged_trace_ids = {
         trace_id

@@ -43,7 +43,6 @@ def test_saved_changes_are_read_only_and_tenant_scoped(tmp_path, backend, versio
         else:
             url = f"sqlite:///{tmp_path / 'saved-change.db'}"
         store = ControlStore(url)
-        store.list_current("tenant-a")
         payload = {"version": version, "summary": "Synthetic saved intention",
                    "identity": {"sourceKind": "verdict_sdk", "serviceName": "app",
                                 "environment": "test", "agentName": "worker",
@@ -55,6 +54,7 @@ def test_saved_changes_are_read_only_and_tenant_scoped(tmp_path, backend, versio
             payload["appliedAt"] = "2026-01-01T00:01:00.000000+00:00"
         slot = "%s" if backend == "postgres" else "?"
         with store._connect() as connection:
+            connection.execute(store._schema(store.postgres))
             connection.execute("INSERT INTO product_control_documents "
                 "(tenant_id,kind,document_id,revision,state,payload_json,actor,created_at) "
                 f"VALUES ({','.join([slot] * 8)})", ("tenant-a", "improvement", "old", 1,
@@ -1024,3 +1024,120 @@ def test_run_schedule_preflights_monitor_rebootstrap_before_capture(
 
     assert response.status_code == 409
     assert response.json() == {"error": "monitor requires re-bootstrap"}
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("current", [False, True])
+def test_dashboard_gets_do_not_install_evidence_migrations(tmp_path, request, backend, current):
+    from verdict.client import _resolve_storage
+    from verdict.schema import DimensionScore, Judgment, Verdict
+
+    from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
+    if backend == "postgres":
+        dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                        allow_any_database=False)
+        if dsn is None:
+            pytest.skip(reason)
+        resources = ExitStack()
+        request.addfinalizer(resources.close)
+        url = resources.enter_context(isolated_test_dsn(dsn))
+    else:
+        url = f"sqlite:///{tmp_path / 'read.db'}"
+    store = _resolve_storage(url)
+    now = datetime.now(timezone.utc)
+    store.insert_trace(Trace(trace_id="one", started_at=now, ended_at=now, finish_reason="stop",
+                             prompt_redacted="Give one color.", response_redacted="Two colors."))
+    insert_current_judgment(store, Judgment(trace_id="one", dimensions=[
+        DimensionScore(name="count", verdict=Verdict.FAIL, reasoning="Wrong count."),
+    ]))
+    store.insert_trace(Trace(trace_id="invalidated", started_at=now, ended_at=now,
+                             prompt_redacted="Name a fruit.", response_redacted="Apple."))
+    store.close()
+    controls = ControlStore(url)
+    with controls._connect() as conn:
+        conn.execute("UPDATE traces SET evaluation_fingerprint=NULL WHERE trace_id='invalidated'")
+        conn.commit()
+    if not current:
+        with controls._connect() as conn:
+            conn.execute("DROP VIEW current_judgments")
+            conn.execute("CREATE VIEW current_judgments AS SELECT * FROM judgments")
+            if backend == "postgres":
+                conn.execute("DELETE FROM verdict_schema_migrations")
+            conn.commit()
+
+    def schema():
+        with controls._connect() as conn:
+            invalidated = conn.execute(
+                "SELECT evaluation_fingerprint FROM traces WHERE trace_id='invalidated'"
+            ).fetchone()
+            assert invalidated["evaluation_fingerprint"] is None
+            if backend == "sqlite":
+                return tuple(conn.execute("PRAGMA schema_version").fetchone())
+            return [dict(row) for row in conn.execute(
+                "SELECT c.relname, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname=current_schema() ORDER BY c.relname"
+            )]
+
+    async def read():
+        app = create_app(storage=url)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            client.headers["X-Verdict-Setup"] = (await client.get("/api/setup/token")).json()["setupToken"]
+            before = schema()
+            missing = "data/conversations/" + "a" * 32
+            for endpoint in ("data", "monitor", "readiness", "control", "control/delivery",
+                             "control/issues", "scoped/scheduled", "setup/capture/status",
+                             "setup/capture/attempts", "insights", "explain/spans/one",
+                             missing, "data"):
+                response = await client.get(f"/api/{endpoint}")
+                assert response.status_code == (404 if endpoint == missing else 200), endpoint
+                if endpoint == "data":
+                    assert response.json()["meta"]["totalJudged"] == int(current)
+                if endpoint == "control":
+                    assert len(response.json()["reviewQueue"]) == int(current)
+                assert schema() == before, endpoint
+
+    asyncio.run(read())
+    reopened = _resolve_storage(url)
+    assert len(reopened.list_judgments_for_trace("one")) == 1
+    reopened.close()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_dashboard_details_do_not_require_the_evaluation_schema(tmp_path, request, backend, legacy):
+    from verdict.client import _resolve_storage
+
+    path = tmp_path / "old-details.db"
+    url = f"sqlite:///{path}"
+    if backend == "postgres":
+        dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                        allow_any_database=False)
+        if dsn is None:
+            pytest.skip(reason)
+        resources = ExitStack()
+        request.addfinalizer(resources.close)
+        url = resources.enter_context(isolated_test_dsn(dsn))
+    if legacy:
+        store = _resolve_storage(url)
+        store.insert_trace(Trace(trace_id="one", prompt_redacted="List one herb."))
+        store.close()
+        with ControlStore(url)._connect() as conn:
+            conn.execute("DROP VIEW current_judgments")
+            if backend == "sqlite":
+                conn.execute("DROP TRIGGER invalidate_trace_evaluation")
+            conn.execute("ALTER TABLE traces DROP COLUMN evaluation_fingerprint")
+            conn.commit()
+
+    async def read():
+        transport = httpx.ASGITransport(app=create_app(storage=url))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            client.headers["X-Verdict-Setup"] = (await client.get("/api/setup/token")).json()["setupToken"]
+            spans = await client.get("/api/explain/spans/one")
+            assert spans.status_code == (200 if legacy else 404)
+            detail = await client.get("/api/data/conversations/" + "a" * 32)
+            assert detail.status_code == 404
+
+    asyncio.run(read())
+    if backend == "sqlite":
+        assert path.exists() is legacy

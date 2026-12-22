@@ -921,25 +921,32 @@ class PostgresStorage:
     Install: `pip install "psycopg[binary,pool]"`.
     """
 
-    def __init__(self, dsn: str, *, min_pool: int = 1, max_pool: int = 8) -> None:
+    def __init__(self, dsn: str, *, min_pool: int = 1, max_pool: int = 8,
+                 _read_only: bool = False) -> None:
         try:
             from psycopg_pool import ConnectionPool
         except ImportError as e:
             raise ImportError(
                 'PostgresStorage requires `pip install "psycopg[binary,pool]"`'
             ) from e
+        def read_only(conn):
+            conn.execute("SET default_transaction_read_only = on")
+
         self._dsn = dsn
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=min_pool,
             max_size=max_pool,
             kwargs={"autocommit": True},
+            configure=read_only if _read_only else None,
             open=True,
         )
         self._lock = threading.Lock()
         self._cluster_snapshot_connection: ContextVar[object | None] = ContextVar(
             "verdict_cluster_snapshot_connection", default=None
         )
+        if _read_only:
+            return
         orphaned_legacy_write = False
         # Initialize schema
         with self._pool.connection() as conn:
@@ -1182,14 +1189,16 @@ class PostgresStorage:
 
     # -- Traces -----------------------------------------------------------
 
-    _TRACE_COLUMNS = """trace_id, parent_span_id, started_at, ended_at,
+    _TRACE_READ_COLUMNS = """trace_id, parent_span_id, started_at, ended_at,
         provider, operation, request_model, response_model, input_tokens,
         output_tokens, temperature, max_tokens, finish_reason, error,
         latency_ms, prompt_redacted, response_redacted, raw_messages,
         tenant_id, session_id, user_id_hash, cluster_id, tags, cost_usd,
         analysis_started_at_us, analysis_started_at_state,
         analysis_raw_messages_utf8_bytes, analysis_raw_messages_state,
-        service_name, environment, evaluation_fingerprint"""
+        service_name, environment"""
+    # Older readers need only Trace fields. The derived binding belongs to writes.
+    _TRACE_COLUMNS = _TRACE_READ_COLUMNS + ", evaluation_fingerprint"
 
     def _insert_trace_cursor(self, cur, trace: Trace) -> None:
         # Only the fixed, class-owned column list is interpolated; every trace
@@ -1928,7 +1937,7 @@ class PostgresStorage:
                 message_updates: set[str] = set()
                 for trace in capture_traces:
                     cur.execute(
-                        f"SELECT {self._TRACE_COLUMNS} FROM traces "  # nosec B608
+                        f"SELECT {self._TRACE_READ_COLUMNS} FROM traces "  # nosec B608
                         "WHERE trace_id=%s FOR UPDATE",
                         (trace.trace_id,),
                     )
@@ -3480,7 +3489,7 @@ class PostgresStorage:
     def get_trace(self, trace_id: str) -> Trace | None:
         row = self._fetchone(
             # Fixed column list; trace_id remains parameterized.
-            f"SELECT {self._TRACE_COLUMNS} FROM traces WHERE trace_id = %s",  # nosec B608
+            f"SELECT {self._TRACE_READ_COLUMNS} FROM traces WHERE trace_id = %s",  # nosec B608
             (trace_id,),
         )
         return self._row_to_trace(row) if row else None
@@ -3518,7 +3527,7 @@ class PostgresStorage:
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(limit)
         rows = self._fetchall(
-            f"SELECT {self._TRACE_COLUMNS} FROM traces {where} ORDER BY started_at DESC LIMIT %s",
+            f"SELECT {self._TRACE_READ_COLUMNS} FROM traces {where} ORDER BY started_at DESC LIMIT %s",
             tuple(params),
         )
         return [self._row_to_trace(r) for r in rows]

@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+from verdict.dashboard.query import has_table, read_connection
 from verdict.dashboard.storage_url import is_postgres_storage
 from verdict.storage.sqlite import sqlite_path
 
@@ -70,8 +71,9 @@ class WorkerHeartbeat:
     def read(self, tenant: str, *, now: datetime | None = None) -> dict[str, str | None]:
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         placeholder = "%s" if self.postgres else "?"
-        with self._connection() as connection:
-            connection.execute(_SCHEMA)
+        with read_connection(self.storage_url, tuples=True) as connection:
+            if not has_table(connection, "verdict_worker_heartbeats"):
+                return {"status": "unverified", "lastSeenAt": None}
             row = connection.execute(
                 "SELECT MAX(heartbeat_at) FROM verdict_worker_heartbeats "
                 f"WHERE tenant_id={placeholder}", (tenant,),
@@ -252,19 +254,17 @@ class WorkerCycleStatus(WorkerHeartbeat):
 
     def read_pair(self, tenant: str) -> tuple[dict[str, object], dict[str, object]]:
         placeholder = "%s" if self.postgres else "?"
-        with self._connection() as connection:
-            connection.execute(_CYCLE_SCHEMA)
-            connection.execute(_WORKER_CYCLE_SCHEMA)
+        with read_connection(self.storage_url, tuples=True) as connection:
             row = connection.execute(
                 "SELECT trigger_kind,schedule_revision,started_at,finished_at,state,"
                 "analysis_status,failure_code,last_success_at "
                 f"FROM verdict_worker_cycle_status WHERE tenant_id={placeholder}", (tenant,),
-            ).fetchone()
+            ).fetchone() if has_table(connection, "verdict_worker_cycle_status") else None
             worker = connection.execute(
                 "SELECT trigger_kind,schedule_revision,started_at,finished_at,state,"
                 "analysis_status,failure_code,last_success_at "
                 f"FROM verdict_latest_worker_cycle_status WHERE tenant_id={placeholder}", (tenant,),
-            ).fetchone()
+            ).fetchone() if has_table(connection, "verdict_latest_worker_cycle_status") else None
         if worker is None and row and row[0] == "worker":
             # The old single row could inherit a manual success timestamp.
             # Only this worker's own completed cycle proves worker success.
@@ -282,8 +282,9 @@ class WorkerDue(WorkerHeartbeat):
 
     def read(self, tenant: str) -> dict[str, object] | None:
         placeholder = "%s" if self.postgres else "?"
-        with self._connection() as connection:
-            connection.execute(_DUE_SCHEMA)
+        with read_connection(self.storage_url, tuples=True) as connection:
+            if not has_table(connection, "verdict_worker_due"):
+                return None
             row = connection.execute(
                 "SELECT schedule_revision,next_due_at FROM verdict_worker_due "
                 f"WHERE tenant_id={placeholder}", (tenant,),

@@ -71,12 +71,12 @@ def worker_presence(storage_url: str, *, tenant_id: str = TENANT):
     stopped = threading.Event()
 
     def pulse() -> None:
-        while not stopped.is_set():
+        # The synchronous startup pulse already precedes the first poll.
+        while not stopped.wait(30):
             try:
                 heartbeat.touch(tenant_id, worker_id)
             except Exception as exc:
                 _log.warning("worker heartbeat failed: %s", type(exc).__name__)
-            stopped.wait(30)
 
     try:
         heartbeat.touch(tenant_id, worker_id)
