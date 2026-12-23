@@ -94,6 +94,17 @@ def current_judgments_relation(session: QuerySession) -> str:
     return "(SELECT * FROM judgments WHERE 1=0)"
 
 
+def judgment_json_projection(session: QuerySession) -> str:
+    """Give both adapters encoded JSON text, preserving scalar and NULL shapes."""
+    columns = session.columns("judgments")
+    projection = []
+    for field in ("judge_models", "dimensions", "evaluator_config", "expected_dimensions"):
+        physical = field + "_json" if field + "_json" in columns else field
+        if physical in columns:
+            projection.append(f", CAST(j.{physical} AS TEXT) AS {field}_json")
+    return "".join(projection)
+
+
 _PYTHON_STRIP_CODEPOINTS = (
     0x0009, 0x000A, 0x000B, 0x000C, 0x000D,
     0x001C, 0x001D, 0x001E, 0x001F, 0x0020,

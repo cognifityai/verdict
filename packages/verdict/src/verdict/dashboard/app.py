@@ -46,7 +46,7 @@ from verdict.dashboard.local_history_page import (
 from verdict.dashboard.query import PostgresSession as _PostgresSession
 from verdict.dashboard.query import QuerySession as _QuerySession
 from verdict.dashboard.query import SQLiteSession as _SQLiteSession
-from verdict.dashboard.query import current_judgments_relation
+from verdict.dashboard.query import current_judgments_relation, judgment_json_projection
 from verdict.dashboard.recommendations import run_recommendations
 from verdict.dashboard.registry import (
     RegistryNotFoundError,
@@ -280,7 +280,15 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
 
 def _identity_fields(row):
     models = _json_column(row, "judge_models", [])
-    config = _json_column(row, "evaluator_config", {})
+    if "evaluator_config_json" in row.keys():
+        raw_config = row["evaluator_config_json"]
+        try:
+            config = json.loads(raw_config) if raw_config is not None else {}
+        except (TypeError, ValueError):
+            config = None
+    else:
+        # Direct model dictionaries already contain a decoded configuration.
+        config = _row_value(row, "evaluator_config", {})
     expected_dimensions = _json_column(row, "expected_dimensions", [])
     provider = _row_value(row, "evaluator_provider", "") or ""
     fingerprint = _row_value(row, "evaluator_fingerprint", "") or ""
@@ -1644,14 +1652,11 @@ def build_agent_run_detail(
         judgment_summaries: dict[str, dict[str, object]] = {}
         if session.table_exists("judgments"):
             judgment_source = current_judgments_relation(session)
-            columns = session.columns("judgments")
-            dimensions_column = (
-                "dimensions_json" if "dimensions_json" in columns else "dimensions"
-            )
+            projection = judgment_json_projection(session)
             for trace_id in owned_links:
                 judgment = session.execute(
-                    f"SELECT *,{dimensions_column} AS dimensions "  # nosec B608 -- schema-selected identifier
-                    f"FROM {judgment_source} WHERE trace_id=? "
+                    f"SELECT j.*{projection} "  # nosec B608 -- closed schema-selected identifiers
+                    f"FROM {judgment_source} j WHERE trace_id=? "
                     "ORDER BY created_at DESC,judgment_id DESC LIMIT 1",
                     (trace_id,),
                 ).fetchone()
@@ -1659,7 +1664,7 @@ def build_agent_run_detail(
                     continue
                 identity = evaluator_identity(judgment)
                 invalid = identity["definitionStatus"] == "invalid"
-                dimensions = [] if invalid else judgment["dimensions"]
+                dimensions = [] if invalid else _json_column(judgment, "dimensions", [])
                 if isinstance(dimensions, str):
                     try:
                         dimensions = json.loads(dimensions)
@@ -3892,7 +3897,7 @@ def _build(
     judgment_source = current_judgments_relation(cur)
     judgment_rows = (
         cur.execute(
-            f"SELECT j.* FROM {judgment_source} AS j "
+            f"SELECT j.*{judgment_json_projection(cur)} FROM {judgment_source} AS j "
             "JOIN traces AS t ON t.trace_id=j.trace_id "
             f"WHERE {judgment_scope}",  # nosec B608 -- fixed tenant predicate
             judgment_scope_params,

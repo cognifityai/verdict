@@ -3996,7 +3996,7 @@ class SQLiteStorage:
             dimensions=dims,
             evaluator_provider=row["evaluator_provider"] or "",
             evaluator_config=(
-                json.loads(row["evaluator_config_json"]) if row["evaluator_config_json"] else {}
+                json.loads(row["evaluator_config_json"]) if row["evaluator_config_json"] is not None else {}
             ),
             evaluator_fingerprint=row["evaluator_fingerprint"] or "",
             expected_dimensions=(

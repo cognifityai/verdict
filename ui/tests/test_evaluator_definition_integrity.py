@@ -50,7 +50,9 @@ def _trace(storage):
     return value
 
 
-@pytest.mark.parametrize("corruption", ["definition", "metadata", "fingerprint", "config_type"])
+@pytest.mark.parametrize("corruption", ["definition", "metadata", "fingerprint", "config_type", "config_null",
+                                            "config_string_object", "config_empty_string", "config_false",
+                                            "config_zero", "config_encoded_v2"])
 def test_invalid_identity_withholds_auto_and_selected_dashboard_scores(reliability_store, corruption):
     storage, url = reliability_store
     trace = _trace(storage)
@@ -69,10 +71,13 @@ def test_invalid_identity_withholds_auto_and_selected_dashboard_scores(reliabili
             _update(url, "UPDATE judgments SET evaluator_config_json=? WHERE judgment_id=?",
                     "UPDATE judgments SET evaluator_config=%s::jsonb WHERE judgment_id=%s",
                     (json.dumps(changed), result.judgment_id))
-        elif corruption == "config_type":
+        elif corruption.startswith("config_"):
+            forms = {"config_type": [], "config_null": None, "config_string_object": "{}",
+                     "config_empty_string": "", "config_false": False, "config_zero": 0,
+                     "config_encoded_v2": json.dumps(result.evaluator_config)}
             _update(url, "UPDATE judgments SET evaluator_config_json=? WHERE judgment_id=?",
                     "UPDATE judgments SET evaluator_config=%s::jsonb WHERE judgment_id=%s",
-                    ("[]", result.judgment_id))
+                    (json.dumps(forms[corruption]), result.judgment_id))
         elif corruption == "metadata":
             _update(url, "UPDATE judgments SET judge_models_json=? WHERE judgment_id=?",
                     "UPDATE judgments SET judge_models=%s::jsonb WHERE judgment_id=%s",
@@ -96,13 +101,18 @@ def test_invalid_identity_withholds_auto_and_selected_dashboard_scores(reliabili
             assert value["evaluatorHealth"] == []
 
 
-def test_legacy_fingerprint_only_keeps_supported_dashboard_evidence(reliability_store):
+@pytest.mark.parametrize("sql_null", [False, True])
+def test_legacy_fingerprint_only_keeps_supported_dashboard_evidence(reliability_store, sql_null):
     storage, url = reliability_store
     trace = _trace(storage)
     old = Judgment(trace_id=trace.trace_id, evaluator_provider="offline", judge_models=["legacy"],
                    evaluator_fingerprint="b" * 64, expected_dimensions=["shape"],
                    dimensions=[DimensionScore("shape", Verdict.PASS)])
     insert_current_judgment(storage, old)
+    if sql_null:
+        _update(url, "UPDATE judgments SET evaluator_config_json=? WHERE judgment_id=?",
+                "UPDATE judgments SET evaluator_config=%s WHERE judgment_id=%s", (None, old.judgment_id))
+    assert storage.has_completed_judgment(trace.trace_id, old.evaluator_fingerprint)
     with TestClient(create_app(storage=url, tenant_id="local")) as client:
         response = client.get("/api/data", params={"report_days": 0})
         assert response.status_code == 200
@@ -202,3 +212,17 @@ def test_completion_cache_scans_past_corruption_for_any_valid_match(reliability_
     finally:
         if buffered:
             target.close()
+
+
+def test_sql_json_text_preserves_missing_null_and_string_shapes(reliability_store):
+    from verdict.dashboard.query import read_connection
+
+    _, url = reliability_store
+    with read_connection(url, tuples=True) as connection:
+        if is_postgres_storage(url):
+            row = connection.execute("""SELECT CAST(NULL::jsonb AS TEXT),
+                CAST('null'::jsonb AS TEXT), CAST('"{}"'::jsonb AS TEXT), CAST('""'::jsonb AS TEXT)""").fetchone()
+        else:
+            row = connection.execute("""SELECT CAST(NULL AS TEXT), CAST('null' AS TEXT),
+                CAST('"{}"' AS TEXT), CAST('""' AS TEXT)""").fetchone()
+    assert tuple(row) == (None, "null", '"{}"', '""')
