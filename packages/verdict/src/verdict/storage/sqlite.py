@@ -3989,14 +3989,14 @@ class SQLiteStorage:
         return Judgment(
             judgment_id=row["judgment_id"],
             trace_id=row["trace_id"],
-            rubric_name=row["rubric_name"] or "default",
-            rubric_version=row["rubric_version"] or "1",
+            rubric_name=row["rubric_name"] if row["rubric_name"] is not None else "default",
+            rubric_version=row["rubric_version"] if row["rubric_version"] is not None else "1",
             created_at=_parse_iso(row["created_at"]) or datetime.now(timezone.utc),
             judge_models=json.loads(row["judge_models_json"]) if row["judge_models_json"] else [],
             dimensions=dims,
             evaluator_provider=row["evaluator_provider"] or "",
             evaluator_config=(
-                json.loads(row["evaluator_config_json"]) if row["evaluator_config_json"] else {}
+                json.loads(row["evaluator_config_json"]) if row["evaluator_config_json"] is not None else {}
             ),
             evaluator_fingerprint=row["evaluator_fingerprint"] or "",
             expected_dimensions=(
@@ -4095,12 +4095,18 @@ class SQLiteStorage:
         evaluator_fingerprint: str,
     ) -> bool:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT 1 FROM current_judgments WHERE trace_id=? "
-                "AND evaluator_fingerprint=? AND status=? LIMIT 1",
+            rows = self._conn.execute(
+                "SELECT * FROM current_judgments WHERE trace_id=? "
+                "AND evaluator_fingerprint=? AND status=?",
                 (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
-            ).fetchone()
-        return row is not None
+            )
+            for row in rows:
+                try:
+                    self._row_to_judgment(row)
+                except (ValueError, TypeError, KeyError):
+                    continue
+                return True
+        return False
 
     # -- Evaluator health -------------------------------------------------
 

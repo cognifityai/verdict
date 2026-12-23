@@ -3921,10 +3921,10 @@ class PostgresStorage:
 
     _JUDGMENT_COLUMNS = (
         "j.judgment_id, j.trace_id, j.rubric_name, j.rubric_version, "
-        "j.created_at, j.judge_models, j.dimensions, "
+        "j.created_at, CAST(j.judge_models AS TEXT), CAST(j.dimensions AS TEXT), "
         "j.position_swap_consistent, j.evaluator_provider, "
-        "j.evaluator_config, j.evaluator_fingerprint, "
-        "j.expected_dimensions, j.status, j.error, j.local_recent_evidence_fingerprint"
+        "CAST(j.evaluator_config AS TEXT), j.evaluator_fingerprint, "
+        "CAST(j.expected_dimensions AS TEXT), j.status, j.error, j.local_recent_evidence_fingerprint"
     )
 
     def insert_judgment(self, judgment: Judgment) -> None:
@@ -3974,7 +3974,7 @@ class PostgresStorage:
         )
 
     def _row_to_judgment(self, row) -> Judgment:
-        dims_raw = row[6] if isinstance(row[6], list) else (json.loads(row[6]) if row[6] else [])
+        dims_raw = json.loads(row[6]) if row[6] is not None else []
         dims = [
             DimensionScore(
                 name=d["name"],
@@ -3987,21 +3987,15 @@ class PostgresStorage:
         return Judgment(
             judgment_id=row[0],
             trace_id=row[1],
-            rubric_name=row[2] or "default",
-            rubric_version=row[3] or "1",
+            rubric_name=row[2] if row[2] is not None else "default",
+            rubric_version=row[3] if row[3] is not None else "1",
             created_at=row[4],
-            judge_models=row[5]
-            if isinstance(row[5], list)
-            else (json.loads(row[5]) if row[5] else []),
+            judge_models=json.loads(row[5]) if row[5] is not None else [],
             dimensions=dims,
             evaluator_provider=row[8] or "",
-            evaluator_config=(
-                row[9] if isinstance(row[9], dict) else (json.loads(row[9]) if row[9] else {})
-            ),
+            evaluator_config=json.loads(row[9]) if row[9] is not None else {},
             evaluator_fingerprint=row[10] or "",
-            expected_dimensions=(
-                row[11] if isinstance(row[11], list) else (json.loads(row[11]) if row[11] else [])
-            ),
+            expected_dimensions=json.loads(row[11]) if row[11] is not None else [],
             status=JudgmentStatus(row[12] or "completed"),
             error=row[13],
             position_swap_consistent=row[7],
@@ -4087,14 +4081,18 @@ class PostgresStorage:
         trace_id: str,
         evaluator_fingerprint: str,
     ) -> bool:
-        return (
-            self._fetchone(
-                "SELECT 1 FROM current_judgments WHERE trace_id=%s "
-                "AND evaluator_fingerprint=%s AND status=%s LIMIT 1",
-                (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
-            )
-            is not None
+        rows = self._fetchall(
+            f"SELECT {self._JUDGMENT_COLUMNS} FROM current_judgments j WHERE j.trace_id=%s "
+            "AND j.evaluator_fingerprint=%s AND j.status=%s",
+            (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
         )
+        for row in rows:
+            try:
+                self._row_to_judgment(row)
+            except (ValueError, TypeError, KeyError):
+                continue
+            return True
+        return False
 
     # -- Evaluator health ------------------------------------------------
 

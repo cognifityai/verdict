@@ -1,3 +1,5 @@
+import { VerifyCodingTask } from "./CodingVerification.jsx";
+import { EvaluatorDefinition } from "./EvaluatorDefinition.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronRight, RefreshCw } from "lucide-react";
 import { EvidenceSuitability, ScopedEvaluate } from "./ScopedEvaluate.jsx";
@@ -874,9 +876,11 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
               <div className="mt-1">These source records do not prove the user saw an update or that no other update occurred.</div>
               <div className="mt-2">Source-reported token usage: {turnTokenSummary(turn.tokenUsage)}</div>
               <div className="mt-2">{turnEvaluatorFilter ? "Exact Turn evaluation" : "Latest valid current Turn evaluation (bounded)"}: {turn.evaluation ? `${turn.evaluation.status} · ${turn.evaluation.rubricName}/${turn.evaluation.rubricVersion} · ${turn.evaluation.judgeModels?.join(", ")} · ${turn.evaluation.toolEvidence === "counts_v1" ? "recorded tool counts included" : turn.evaluation.nextMessageEvidence === "next_user_message_v1" ? "judged with the user's next message" : "tool counts not included in this judgment"} · evaluator ${turn.evaluation.evaluatorFingerprint} · ${turn.evaluation.dimensions.map((d) => `${d.name}: ${d.verdict}`).join(" · ") || "no scores"}` : "No current native Turn result for this scope"}</div>
+              <EvaluatorDefinition status={turn.evaluation?.definitionStatus} definition={turn.evaluation?.evaluatorDefinition} />
               {turn.evaluation?.toolEvidence === "counts_v1" && turn.evaluation.toolCounts && <div className="text-xs mt-1" style={{ color: color.sub }}>Recorded tool events: {turn.evaluation.toolCounts.calls} calls · {turn.evaluation.toolCounts.results} results · {turn.evaluation.toolCounts.errorResults} reported errors · {turn.evaluation.toolCounts.unknownResults} unknown outcomes. Direct dispatch origins: {turn.evaluation.toolCounts.mcpCalls} MCP · {turn.evaluation.toolCounts.applicationCalls} application · {turn.evaluation.toolCounts.providerHostedCalls} provider-hosted · {turn.evaluation.toolCounts.originNotCapturedCalls} not captured · {turn.evaluation.toolCounts.originUnusableCalls} unusable. Origin labels describe only the producer-recorded outer dispatch boundary; they do not verify unobserved downstream services, protocols, sources, or claims.</div>}
             </div>
             <TurnAnalysis key={`${run.runId}:${turn.turnId}`} url={url} runId={run.runId} turnId={turn.turnId} onFocusEvent={onFocusEvent} />
+            <VerifyCodingTask key={JSON.stringify([run.runId, turn.turnId, turn.startedAt, turn.request, turn.response])} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId} />
             <EvidenceExplain root={url.replace(/\/api\/runs$/, "")} scope="turn" runId={run.runId} turnId={turn.turnId} />
             {turn.sequence > 0 && <ScopedEvaluate root={url.replace(/\/api\/runs$/, "")} scope="turn_window" runId={run.runId} turnId={turn.turnId} />}
             {onEvaluateTurn && <button type="button" className="border px-3 py-2 mt-2 text-xs" onClick={() => onEvaluateTurn(run.runId, turn.turnId)}>Evaluate this turn in Lab…</button>}

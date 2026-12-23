@@ -53,8 +53,13 @@ def _uses_public_list_price(provider: str) -> bool:
 
 def _destination(provider: str, identity: dict[str, Any]) -> tuple[str, str, str]:
     if provider == "jev":
-        raw = identity["evaluator_config"]["base_url"]
-        return raw, hashlib.sha256(raw.encode()).hexdigest(), endpoint_digest(raw)
+        from verdict_eval.jev_judge import resolve_jev_base_url
+
+        raw = resolve_jev_base_url()
+        digest = endpoint_digest(raw)
+        if identity["evaluator_config"]["destination_v1"] != digest:
+            raise ValueError("judge destination changed during preview")
+        return raw, hashlib.sha256(raw.encode()).hexdigest(), digest
     endpoint = resolve_endpoint(provider)
     digest = endpoint_digest(endpoint)
     if identity["evaluator_config"].get("destination_v1", digest) != digest:
@@ -138,6 +143,8 @@ def _validated_config(config: dict[str, Any]):
         raise ValueError("Jev does not support next-message evidence")
     if not isinstance(model, str) or not model or len(model.encode("utf-8")) > 256:
         raise ValueError("invalid judge model")
+    if redact_structure(model) != model:
+        raise ValueError("use a non-sensitive judge model identifier")
     if provider == "jev":
         from verdict_eval.jev_judge import validate_jev_model
 
@@ -168,6 +175,8 @@ def _validated_config(config: dict[str, Any]):
         raise ValueError("invalid rubric name")
     if not isinstance(version, str) or not version or len(version.encode("utf-8")) > 64:
         raise ValueError("invalid rubric version")
+    if redact_structure(version) != version:
+        raise ValueError("use a non-sensitive rubric version")
     if not isinstance(dimensions, list) or not 1 <= len(dimensions) <= 12:
         raise ValueError("rubric must contain 1-12 dimensions")
     from verdict_eval.judge import Rubric, RubricDimension
@@ -513,7 +522,7 @@ def _turn_preview(storage, tenant_id, config, provider, model, max_calls, max_ou
         "scanLimit": limit, "hasMore": next_cursor is not None, "nextCursor": next_cursor,
         "estimatedInputTokens": input_estimate,
         "maximumOutputTokens": _output_maximum(provider, model, max_output, len(selected)),
-        "estimatedMaximumCostUsd": (None if provider == "jev" else
+        "estimatedMaximumCostUsd": (None if not _uses_public_list_price(provider) else
                                     compute_cost_usd(model, input_estimate,
                                                      _output_maximum(provider, model, max_output, len(selected)))),
         "upperStaticListPriceUsd": _upper_static_judge_cost(
@@ -521,7 +530,7 @@ def _turn_preview(storage, tenant_id, config, provider, model, max_calls, max_ou
             [(turn.user_request_redacted or "", turn.final_response_redacted or "",
               *_judge_inputs(counts).values()) for turn, counts in selected],
         ),
-        "costIsStaticEstimate": provider != "jev", "externalEgressRequired": True,
+        "costIsStaticEstimate": _uses_public_list_price(provider), "externalEgressRequired": True,
         "destination": destination,
     }
 
@@ -617,14 +626,14 @@ def preview_evaluation(
         "maximumCalls": "all" if max_calls is None else max_calls,
         "estimatedInputTokens": input_estimate,
         "maximumOutputTokens": output_maximum,
-        "estimatedMaximumCostUsd": (None if provider == "jev" else
+        "estimatedMaximumCostUsd": (None if not _uses_public_list_price(provider) else
                                     compute_cost_usd(model, input_estimate, output_maximum)),
         "upperStaticListPriceUsd": _upper_static_judge_cost(
             provider, model, max_output, rubric,
             [(trace.prompt_redacted or "", trace.response_redacted or "", None)
              for trace in selected],
         ),
-        "costIsStaticEstimate": provider != "jev",
+        "costIsStaticEstimate": _uses_public_list_price(provider),
         "externalEgressRequired": True,
         "destination": destination,
     }
@@ -721,6 +730,8 @@ def _execute_evaluation(
             continue
         evidence_fingerprint = trace_evaluation_fingerprint(current)
         try:
+            if judge.evaluator_identity() != identity:
+                raise ValueError("judge changed after approval")
             result = judge.judge(
                 query=current.prompt_redacted or "",
                 response=current.response_redacted or "",
@@ -829,6 +840,8 @@ def _execute_turn_evaluation(storage, tenant_id, config, provider_name, model,
                 already += 1
                 continue
             try:
+                if judge.evaluator_identity() != identity:
+                    raise ValueError("judge changed after approval")
                 dimensions = judge.score(query=turn.user_request_redacted or "",
                                          response=turn.final_response_redacted or "",
                                          **_judge_inputs(current_counts))
@@ -847,7 +860,7 @@ def _execute_turn_evaluation(storage, tenant_id, config, provider_name, model,
                     tenant_id=tenant_id, run_id=turn.run_id, turn_id=turn.turn_id,
                     evidence_fingerprint=turn_evidence_fingerprint(turn, current_counts),
                     status=JudgmentStatus.ERROR,
-                    error=(redact_structure(str(exc)) or "judge error")[:2000], **identity,
+                    error=type(exc).__name__, **identity,
                 )
             outcome = storage.save_agent_turn_judgment_if_current(record)
         if outcome == "saved":
@@ -947,7 +960,7 @@ def preview_calibration(*, path: str | Path, config: dict[str, Any]) -> dict[str
         "examples": len(examples),
         "labelCounts": dict(sorted(label_counts.items())),
         "plannedCalls": len(examples),
-        "estimatedMaximumCostUsd": (None if provider_name == "jev" else
+        "estimatedMaximumCostUsd": (None if not _uses_public_list_price(provider_name) else
                                     compute_cost_usd(model, estimated_input, maximum_output)),
         "upperStaticListPriceUsd": static_bound,
         "externalEgressRequired": True,

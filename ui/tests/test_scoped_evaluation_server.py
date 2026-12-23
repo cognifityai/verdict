@@ -1589,3 +1589,65 @@ def test_scoped_approval_rejects_a_differently_bound_client(tmp_path):
         assert provider.calls == 0
     finally:
         storage.close()
+def test_sensitive_criterion_is_withheld_from_preview_and_saved_view(tmp_path, caplog):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    path = tmp_path / "preview.db"
+    storage = SQLiteStorage(str(path))
+    storage.replace_agent_run_bundle(_bundle())
+    storage.close()
+    api = TestClient(create_app(storage=f"sqlite:///{path}", tenant_id="local"))
+    api.headers["x-verdict-setup"] = api.get("/api/setup/token").json()["setupToken"]
+    config = _config()
+    description = 'header {"api_key":"SYNTHETIC-CANARY-ABCDE"} or sensitive@example.net'
+    config["rubric"]["dimensions"][0]["description"] = description
+    result = api.post("/api/scoped/preview", json=config)
+    assert result.status_code == 200
+    assert "withheld" in result.json()["evaluatorDefinition"]
+    for value in ("SYNTHETIC-CANARY-ABCDE", "sensitive@example.net"):
+        assert value not in json.dumps(result.json()) + caplog.text
+        assert value.encode() not in path.read_bytes()
+
+
+def test_sensitive_instructions_cannot_be_scheduled_for_plaintext_replay(tmp_path):
+    path = tmp_path / "approval.db"
+    url = f"sqlite:///{path}"
+    storage = SQLiteStorage(str(path))
+    storage.replace_agent_run_bundle(_bundle())
+    config = {**_config(), "provider": "openai", "model": "gpt-4o-mini"}
+    config["rubric"]["dimensions"][0]["description"] = 'Check {"api_key":"OFFLINE_CANARY_SECRET"}'
+    preview = preview_scoped(storage, tenant="local", config=config, storage_url=url)
+    assert preview["plannedCalls"] == 1
+    with pytest.raises(ValueError, match="safely"):
+        schedule_scoped_once(storage, storage_url=url, tenant="local",
+            config={**config, "planFingerprint": preview["planFingerprint"]},
+            max_estimated_usd=1, confirm_persistent_egress=True)
+    storage.close()
+    assert b"OFFLINE_CANARY_SECRET" not in path.read_bytes()
+    assert not ControlStore(url).list_current("local")
+
+
+def test_withheld_scoped_definition_binds_the_saved_model(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "withheld.db"
+    url = f"sqlite:///{path}"
+    storage = SQLiteStorage(str(path))
+    storage.replace_agent_run_bundle(_bundle())
+    config = _config()
+    config["rubric"]["dimensions"][0]["description"] = "Review the response for private@example.net"
+    preview = preview_scoped(storage, tenant="local", config=config, storage_url=url)
+    saved = execute_scoped(storage, storage_url=url, tenant="local",
+                           config={**config, "planFingerprint": preview["planFingerprint"]},
+                           confirm_external_egress=True, provider=MockProvider())
+    assert saved["definitionStatus"] == "digest_only"
+    with sqlite3.connect(path) as connection:
+        connection.execute("""UPDATE product_control_documents
+            SET payload_json=json_set(payload_json, '$.model', 'different')
+            WHERE document_id=?""", (saved["resultId"],))
+    loaded = preview_scoped(storage, tenant="local", config=config, storage_url=url)
+    storage.close()
+    assert loaded["savedResult"]["definitionStatus"] == "invalid"
+    assert b"private@example.net" not in path.read_bytes()

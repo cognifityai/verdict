@@ -1557,8 +1557,17 @@ def sanitize_judgment(
     secret: str | None = None,
 ) -> Judgment:
     """Redact content-bearing judge output without changing evaluator identity."""
+    from verdict.evaluator_identity import validate_identity
+
+    validate_identity(vars(judgment))
+    judgment.evaluator_config = redact_structure(judgment.evaluator_config)
+    for field in ("rubric_name", "rubric_version", "evaluator_provider", "judge_models", "expected_dimensions"):
+        setattr(judgment, field, redact_structure(getattr(judgment, field)))
+    validate_identity(vars(judgment))
     judgment.error = redact_structure(judgment.error, mode=mode, secret=secret)
     for dimension in judgment.dimensions:
+        dimension.judge_model = redact_structure(dimension.judge_model) or ""
+        dimension.name = redact_structure(dimension.name) or ""
         dimension.reasoning = redact_structure(dimension.reasoning, mode=mode, secret=secret) or ""
     return judgment
 

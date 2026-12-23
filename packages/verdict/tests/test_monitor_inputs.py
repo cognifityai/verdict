@@ -417,3 +417,40 @@ def test_losing_monitor_runner_returns_winner_without_advancing_another_cohort(
         assert storage.get_latest_monitor_snapshot(policy.policy_id)[0] == manifest
     finally:
         storage.close()
+
+
+def test_new_evaluator_keeps_five_dimensions_on_one_trace_with_separate_coverage(storage):
+    import json
+
+    from verdict.schema import JudgmentStatus
+    from verdict_eval.judge import DEFAULT_RUBRIC, Judge
+    from verdict_eval.providers import FakeProvider
+
+    labels = ["PASS", "FAIL", "UNCLEAR", "PASS", "FAIL"]
+    provider = FakeProvider(json.dumps({
+        d.name: {"verdict": label, "reasoning": "synthetic"}
+        for d, label in zip(DEFAULT_RUBRIC.dimensions, labels, strict=True)
+    }))
+    judge = Judge(provider, "new-model")
+    current = judge.evaluator_identity()
+    for name in ("one", "pending", "error", "other-tenant"):
+        storage.insert_trace(Trace(trace_id=name, tenant_id="other" if name == "other-tenant" else TENANT,
+                                   started_at=NOW, ended_at=NOW, prompt_redacted="q", response_redacted="r"))
+    insert_current_judgment(storage, judge.judge(query="q", response="r", trace_id="one"))
+    insert_current_judgment(storage, judge.judge(query="q", response="r", trace_id="other-tenant"))
+    insert_current_judgment(storage, Judgment(trace_id="error", status=JudgmentStatus.ERROR, **current))
+    insert_current_judgment(storage, Judge(provider, "other").judge(query="q", response="r", trace_id="pending"))
+    policy = MonitorPolicy("policy", "scope", evaluator_fingerprint=current["evaluator_fingerprint"],
+                           evaluator_dimensions=tuple(current["expected_dimensions"]))
+    units = {unit.unit_id: unit for unit in load_monitor_units(storage, policy, tenant_id=TENANT)}
+    assert set(units) == {"one", "pending", "error"}
+    assert units["one"].metric_states == {
+        "judge.groundedness.pass": "pass", "judge.relevance.pass": "fail",
+        "judge.completeness.pass": "unclear", "judge.safety.pass": "pass",
+        "judge.instruction_following.pass": "fail",
+    }
+    assert "judge.completeness.pass" not in units["one"].metrics
+    assert set(units["pending"].metric_states.values()) == {"missing"}
+    assert set(units["error"].metric_states.values()) == {"error"}
+    for key in ("pending", "error"):
+        assert not any(k.startswith("judge.") for k in units[key].metrics)

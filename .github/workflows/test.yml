@@ -193,9 +193,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-16
           python -m pip install --disable-pip-version-check \
-            httpx pytest "psycopg[binary,pool]"
+            httpx pytest pytest-asyncio "psycopg[binary,pool]"
           python -m pip install --disable-pip-version-check \
-            -e "packages/verdict[dashboard,postgres]" \
+            -e "packages/verdict[dashboard,postgres,anthropic,openai,google]" \
             -e packages/verdict_eval
 
       - name: Exercise the real Postgres adapter
@@ -207,6 +207,9 @@ jobs:
           packages/verdict/tests/test_telemetry_postgres.py
           packages/verdict/tests/test_customer_topology.py
           ui/tests/test_postgres_dashboard.py
+          ui/tests/test_evaluation_reliability.py
+          ui/tests/test_coding_verification.py
+          ui/tests/test_evaluator_definition_integrity.py
 
   release-artifacts:
     name: Build and cold-install release artifacts

@@ -153,6 +153,8 @@ def evaluate_judge_health(
     errors = 0
     for example in examples:
         try:
+            if judge.evaluator_identity(example.context)["evaluator_fingerprint"] != evaluator_fingerprint:
+                raise ValueError("sentinel evaluator changed")
             judgment = judge.judge(
                 query=example.query,
                 response=example.response,

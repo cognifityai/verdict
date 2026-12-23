@@ -422,6 +422,9 @@ class AgentTurnJudgment:
             for model in self.judge_models
         ):
             raise ValueError("invalid judge models")
+        from verdict.evaluator_identity import validate_identity
+
+        validate_identity(vars(self))
         self.evaluator_config = redact_structure(self.evaluator_config)
         if not isinstance(self.evaluator_config, dict):
             raise ValueError("invalid evaluator config")

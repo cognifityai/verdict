@@ -46,7 +46,7 @@ from verdict.dashboard.local_history_page import (
 from verdict.dashboard.query import PostgresSession as _PostgresSession
 from verdict.dashboard.query import QuerySession as _QuerySession
 from verdict.dashboard.query import SQLiteSession as _SQLiteSession
-from verdict.dashboard.query import current_judgments_relation
+from verdict.dashboard.query import current_judgments_relation, judgment_json_projection
 from verdict.dashboard.recommendations import run_recommendations
 from verdict.dashboard.registry import (
     RegistryNotFoundError,
@@ -275,8 +275,20 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
     Newer schema fields are included whenever present so complete identities
     never collapse into historical incomplete identities.
     """
+    return _identity_view(_identity_fields(row))
+
+
+def _identity_fields(row):
     models = _json_column(row, "judge_models", [])
-    config = _json_column(row, "evaluator_config", {})
+    if "evaluator_config_json" in row.keys():
+        raw_config = row["evaluator_config_json"]
+        try:
+            config = json.loads(raw_config) if raw_config is not None else {}
+        except (TypeError, ValueError):
+            config = None
+    else:
+        # Direct model dictionaries already contain a decoded configuration.
+        config = _row_value(row, "evaluator_config", {})
     expected_dimensions = _json_column(row, "expected_dimensions", [])
     provider = _row_value(row, "evaluator_provider", "") or ""
     fingerprint = _row_value(row, "evaluator_fingerprint", "") or ""
@@ -285,14 +297,36 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
         "models": models if isinstance(models, list) else [],
         "rubricName": _row_value(row, "rubric_name", "default") or "default",
         "rubricVersion": _row_value(row, "rubric_version", "1") or "1",
-        "config": config if isinstance(config, dict) else {},
+        "config": config,
         "expectedDimensions": (
             expected_dimensions if isinstance(expected_dimensions, list) else []
         ),
         "fingerprint": fingerprint,
     }
+    if isinstance(config, dict) and "identity_schema" in config:
+        canonical["rubricName"] = _row_value(row, "rubric_name")
+        canonical["rubricVersion"] = _row_value(row, "rubric_version")
+    return canonical
+
+
+def _identity_view(canonical):
+    provider, fingerprint = canonical["provider"], canonical["fingerprint"]
+    from verdict.evaluator_identity import validate_identity
+    from verdict.redaction import redact_structure
+
+    try:
+        retention = validate_identity({
+            "evaluator_config": canonical["config"], "evaluator_fingerprint": fingerprint,
+            "rubric_name": canonical["rubricName"], "rubric_version": canonical["rubricVersion"],
+            "evaluator_provider": provider, "judge_models": canonical["models"],
+            "expected_dimensions": canonical["expectedDimensions"],
+        })
+    except ValueError:
+        retention = "invalid"
+        canonical["config"] = {}
+    canonical["config"] = redact_structure(canonical["config"])
     complete = bool(
-        provider
+        retention not in {"invalid", "missing"} and provider
         and fingerprint
         and canonical["models"]
         and canonical["expectedDimensions"]
@@ -302,8 +336,8 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
     model_label = "+".join(str(model) for model in canonical["models"]) or "unknown judge"
     rubric_label = f"{canonical['rubricName']} v{canonical['rubricVersion']}"
     identity_suffix = (
-        f" · fp {fingerprint[:8]}"
-        if complete
+        " · invalid evaluator definition" if retention == "invalid"
+        else f" · fp {fingerprint[:8]}" if complete
         else " · historical identity incomplete"
     )
     return {
@@ -315,6 +349,7 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
         "fingerprint": fingerprint or None,
         "config": canonical["config"],
         "expectedDimensions": canonical["expectedDimensions"],
+        "definitionStatus": retention,
         "complete": complete,
         "label": f"{model_label} · {rubric_label}{identity_suffix}",
     }
@@ -842,12 +877,16 @@ def build_agent_session_bundle(
                     payload.get("sourceKind") == source_kind
                 ):
                     continue
+                from verdict.dashboard.scoped_evaluation import _result_view
+
+                viewed = _result_view(payload)
                 evaluations.append({"resultId": row["document_id"],
-                                    "scope": payload.get("scope"), "runId": payload.get("runId"),
-                                    "status": row["state"],
-                                    "evidenceFingerprint": payload.get("evidenceFingerprint"),
-                                    "evaluatorFingerprint": payload.get("evaluatorFingerprint"),
-                                    "dimensions": payload.get("dimensions", [])})
+                                    "scope": viewed.get("scope"), "runId": viewed.get("runId"),
+                                    "status": viewed.get("status") or row["state"],
+                                    "definitionStatus": viewed["definitionStatus"],
+                                    "evidenceFingerprint": viewed.get("evidenceFingerprint"),
+                                    "evaluatorFingerprint": viewed.get("evaluatorFingerprint"),
+                                    "dimensions": viewed.get("dimensions", [])})
                 if len(evaluations) >= 20:
                     break
         return {
@@ -1577,6 +1616,8 @@ def build_agent_run_detail(
                     continue
                 turn_judgments[row["turn_id"]] = {
                     "evaluatorFingerprint": row["evaluator_fingerprint"],
+                    "definitionStatus": evaluator_identity(vars(result))["definitionStatus"],
+                    "evaluatorDefinition": result.evaluator_config.get("definition"),
                     "toolEvidence": TOOL_EVIDENCE_MODE if mode == TOOL_EVIDENCE_MODE else "none",
                     "nextMessageEvidence": (
                         NEXT_MESSAGE_MODE if mode == NEXT_MESSAGE_MODE else "none"
@@ -1611,25 +1652,19 @@ def build_agent_run_detail(
         judgment_summaries: dict[str, dict[str, object]] = {}
         if session.table_exists("judgments"):
             judgment_source = current_judgments_relation(session)
-            columns = session.columns("judgments")
-            dimensions_column = (
-                "dimensions_json" if "dimensions_json" in columns else "dimensions"
-            )
+            projection = judgment_json_projection(session)
             for trace_id in owned_links:
                 judgment = session.execute(
-                    f"SELECT judgment_id,evaluator_fingerprint,status,{dimensions_column} AS dimensions "  # nosec B608 -- schema-selected identifier
-                    f"FROM {judgment_source} WHERE trace_id=? "
+                    f"SELECT j.*{projection} "  # nosec B608 -- closed schema-selected identifiers
+                    f"FROM {judgment_source} j WHERE trace_id=? "
                     "ORDER BY created_at DESC,judgment_id DESC LIMIT 1",
                     (trace_id,),
                 ).fetchone()
                 if judgment is None:
                     continue
-                dimensions = judgment["dimensions"]
-                if isinstance(dimensions, str):
-                    try:
-                        dimensions = json.loads(dimensions)
-                    except json.JSONDecodeError:
-                        dimensions = []
+                identity = evaluator_identity(judgment)
+                invalid = identity["definitionStatus"] == "invalid"
+                dimensions = [] if invalid else _json_column(judgment, "dimensions", [])
                 safe_dimensions = []
                 for dimension in dimensions if isinstance(dimensions, list) else []:
                     if len(safe_dimensions) >= MAX_DASHBOARD_DIMENSIONS:
@@ -1643,7 +1678,8 @@ def build_agent_run_detail(
                 judgment_summaries[trace_id] = {
                     "judgmentId": judgment["judgment_id"],
                     "evaluatorFingerprint": judgment["evaluator_fingerprint"],
-                    "status": judgment["status"],
+                    "status": "error" if invalid else judgment["status"],
+                    "definitionStatus": identity["definitionStatus"],
                     "dimensions": safe_dimensions,
                 }
         detail = {
@@ -1672,6 +1708,7 @@ def build_agent_run_detail(
             "turns": [{
                 "turnId": turn.turn_id, "sequence": turn.sequence,
                 "startedAt": _dashboard_time(turn.started_at),
+                "endedAt": _dashboard_time(turn.ended_at),
                 "status": turn.status.value,
                 "requestState": turn.request_state.value,
                 "responseState": turn.response_state.value,
@@ -3855,7 +3892,7 @@ def _build(
     judgment_source = current_judgments_relation(cur)
     judgment_rows = (
         cur.execute(
-            f"SELECT j.* FROM {judgment_source} AS j "
+            f"SELECT j.*{judgment_json_projection(cur)} FROM {judgment_source} AS j "
             "JOIN traces AS t ON t.trace_id=j.trace_id "
             f"WHERE {judgment_scope}",  # nosec B608 -- fixed tenant predicate
             judgment_scope_params,
@@ -3863,11 +3900,22 @@ def _build(
         if _table_exists(cur, "judgments")
         else ()
     )
+    # Validate once per distinct stored identity within this request. A cache
+    # keyed only by fingerprint would hide disagreeing rows.
+    validated = {}
     for row in judgment_rows:
         if row["trace_id"] not in ttime:
             continue
-        identity = evaluator_identity(row)
+        fields = _identity_fields(row)
+        key = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+        if key not in validated:
+            validated[key] = _identity_view(fields)
+        identity = validated[key]
         identity_by_id.setdefault(identity["id"], identity)
+        if identity["definitionStatus"] == "invalid":
+            # Retain the failure in coverage, never its unverified labels.
+            row = {key: row[key] for key in row.keys()}
+            row["status"] = "error"
         identity_rows.append((identity, row))
     all_available_identities = sorted(
         identity_by_id.values(), key=lambda identity: (identity["label"], identity["id"])
@@ -3913,7 +3961,8 @@ def _build(
     evaluator_health = []
     selected_identity = identity_by_id.get(selected_id)
     selected_fingerprint = (
-        selected_identity.get("fingerprint") if selected_identity else None
+        selected_identity.get("fingerprint")
+        if selected_identity and selected_identity["definitionStatus"] != "invalid" else None
     )
     has_health_table = _table_exists(cur, "evaluator_health")
     if selected_fingerprint and has_health_table:

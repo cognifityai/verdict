@@ -103,12 +103,18 @@ not cumulative. A judge cell whose PASS plus FAIL count falls below the
 minimum because of UNCLEAR, missing, or error results is reported as coverage
 and left out of that look's test family. When unseen or unassigned groups
 exceed the configured share of the current cohort (default 20%), the result is
-`reference_stale` rather than a test. The evaluator fingerprint for trace and
-turn judges does not include a custom `ANTHROPIC_BASE_URL` or
-`OPENAI_BASE_URL`, so keep one endpoint per evaluator identity. Fixed-window `DriftRun` and
+`reference_stale` rather than a test. New trace and turn fingerprints bind the effective SDK
+destination. Records without a destination binding cannot establish endpoint equivalence.
+A changed identity needs its own calibration and reference cohort. Fixed-window `DriftRun` and
 `DriftSignal` records created by older releases remain readable through the
 Python storage API. They are excluded from the dashboard, and
 `verdict-pipeline` no longer creates them.
+
+One judgment with five dimensions contributes one verdict to each named
+dimension. UNCLEAR, missing data and errors affect coverage separately.
+[Coding comparisons](CODING_VERIFICATION.md) describe the observed paired
+attempts. They do not enter prospective trace monitoring. Statistical
+inference on paired attempts requires a separately reviewed paired method.
 
 The **Logical session (descriptive)** preview is intentionally outside this
 inferential procedure. It groups native Agent runs only by explicit

@@ -109,6 +109,20 @@ _JUDGE_PAIR_FIELDS = (
 )
 
 
+def prompt_definition(rubric, policy: dict) -> dict:
+    """Describe the ordered projection without putting any observed pair in identity."""
+    sample = {key: f"__{key}__" for key in _JUDGE_PAIR_FIELDS}
+    template = messages({"turnPairs": [sample], "documents": "__DOCUMENTS__",
+                         "chronologyCertain": "__ORDER__", "suitability": {"state": "__STATE__"},
+                         "coverage": "__COVERAGE__"}, rubric, policy)
+    return {
+        "version": VERSION, "system_parts": [SYSTEM_PROMPT, _PROMPT],
+        "user_template": template[1]["content"],
+        "policy": [{"dimension": name, **rules} for name, rules in policy.items()],
+        "json_output_requested": True,
+    }
+
+
 def messages(evidence: dict, rubric, policy: dict) -> list[dict]:
     suitability = {key: value for key, value in evidence["suitability"].items() if key != "turns"}
     payload = {

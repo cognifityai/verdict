@@ -284,7 +284,7 @@ def test_experiment_runs_fixed_cases_and_reports_collateral_regression(tmp_path,
     assert result["comparison"]["fixed"] == ["critical_outage"]
     assert result["comparison"]["newRegressions"] == ["routine_edit"]
     assert len(result["cases"]) == 2
-    assert result["cases"][0]["comparableMetrics"]["taskElapsedMs"] is not None
+    assert result["cases"][0]["comparableMetrics"]["taskElapsedMs"] is None
     assert result["cases"][0]["comparableMetrics"]["reportedCostUsd"] is None
 
 
@@ -294,6 +294,7 @@ def test_cost_comparison_requires_same_reported_basis_and_verified_trials():
     right = {"status": "pass", "trials": [{"status": "pass", "taskElapsedMs": 10,
              "costUsd": 0.08, "costBasis": "provider_bill"}]}
     assert _comparable_metrics(left, right)["reportedCostUsd"] == [0.1, 0.08]
+    assert _comparable_metrics(left, {**right, "status": "fail"})["reportedCostUsd"] is None
     right["trials"][0]["costBasis"] = "static_list_price"
     assert _comparable_metrics(left, right)["reportedCostUsd"] is None
     right["status"] = "unverified"

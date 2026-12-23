@@ -1715,7 +1715,7 @@ class InMemoryStorage:
             out.append(j)
             if len(out) >= limit:
                 break
-        return out
+        return copy.deepcopy(out)
 
     def list_judgments_for_trace(
         self,
@@ -1769,24 +1769,29 @@ class InMemoryStorage:
                 previous.judgment_id,
             ):
                 latest[judgment.trace_id] = judgment
-        return sorted(
+        return copy.deepcopy(sorted(
             latest.values(),
             key=lambda item: (item.created_at, item.judgment_id),
             reverse=True,
-        )[:limit]
+        )[:limit])
 
     def has_completed_judgment(
         self,
         trace_id: str,
         evaluator_fingerprint: str,
     ) -> bool:
-        return any(
-            item.trace_id == trace_id
-            and item.evaluator_fingerprint == evaluator_fingerprint
-            and item.status is JudgmentStatus.COMPLETED
-            and self._current_judgment(item)
-            for item in self._judgments.values()
-        )
+        from verdict.evaluator_identity import validate_identity
+
+        for item in self._judgments.values():
+            if (item.trace_id != trace_id or item.evaluator_fingerprint != evaluator_fingerprint
+                    or item.status is not JudgmentStatus.COMPLETED or not self._current_judgment(item)):
+                continue
+            try:
+                validate_identity(vars(item))
+            except ValueError:
+                continue
+            return True
+        return False
 
     def insert_evaluator_health(self, record: EvaluatorHealthRecord) -> None:
         snapshot = replace(record)

@@ -834,6 +834,7 @@ def test_live_postgres_dashboard_reads_existing_turn_schema_without_migration():
         "turnId": "turn",
         "sequence": 0,
         "startedAt": now.isoformat(),
+        "endedAt": now.isoformat(),
         "status": "completed",
         "requestState": "not_captured",
         "responseState": "not_captured",

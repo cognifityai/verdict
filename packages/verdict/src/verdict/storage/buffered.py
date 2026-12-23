@@ -333,6 +333,9 @@ class BufferedStorage:
         self._enqueue(self._inner.insert_trace, deepcopy(trace))
 
     def insert_judgment(self, judgment: Judgment) -> None:
+        from verdict.evaluator_identity import validate_identity
+
+        validate_identity(vars(judgment))
         self._enqueue(self._inner.insert_judgment, deepcopy(judgment))
 
     def insert_evaluator_health(self, record: EvaluatorHealthRecord) -> None:

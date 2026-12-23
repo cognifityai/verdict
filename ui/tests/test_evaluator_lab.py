@@ -2328,3 +2328,61 @@ def test_calibration_rejects_next_message_mode(tmp_path):
     with pytest.raises(ValueError, match="next-message evidence"):
         preview_calibration(path=labels, config={
             **_config(), "unit": "agent_turn", "nextMessageEvidence": "next_user_message_v1"})
+
+
+def test_buffered_write_failure_never_reports_a_saved_evaluation(tmp_path):
+    from verdict.storage import BufferedStorage
+
+    inner = SQLiteStorage(str(tmp_path / "buffered.db"))
+    inner.insert_trace(_trace("first"))
+    inner._conn.execute("CREATE TRIGGER reject_judgment BEFORE INSERT ON judgments "
+                        "BEGIN SELECT RAISE(FAIL, 'write rejected'); END")
+    adapter = BufferedStorage(inner)
+    try:
+        config = _config()
+        preview = preview_evaluation(adapter, tenant_id="local", config=config)
+        result = execute_evaluation(
+            adapter, tenant_id="local", confirm_external_egress=True, provider=CountingProvider(),
+            config={**config, "planFingerprint": preview["planFingerprint"],
+                    "plannedTraces": preview["plannedTraces"]},
+        )
+        assert adapter.list_judgments_for_trace("first") == []
+        assert result["completed"] == 0 and result["errors"] == 1
+        assert adapter.write_errors >= 1
+        inner._conn.execute("DROP TRIGGER reject_judgment")
+        retry = execute_evaluation(
+            adapter, tenant_id="local", confirm_external_egress=True, provider=CountingProvider(),
+            config={**config, "planFingerprint": preview["planFingerprint"],
+                    "plannedTraces": preview["plannedTraces"]},
+        )
+        assert retry["completed"] == 1
+        assert adapter.list_judgments_for_trace("first")[0].evaluator_config["definition"]["schema"]
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("field", ["model", "version"])
+def test_reject_sensitive_identity_metadata_before_pricing(field, caplog):
+    options = _config()
+    if field == "model":
+        options[field] = "https://user:opaque@invalid.example/v1?api_key=DO_NOT_LOG"
+    else:
+        options["rubric"][field] = "private@example.org"
+    storage = InMemoryStorage()
+    storage.insert_trace(_trace("sensitive"))
+    with pytest.raises(ValueError):
+        preview_evaluation(storage, tenant_id="local", config=options)
+    assert "DO_NOT_LOG" not in caplog.text and "private@example.org" not in caplog.text
+
+
+def test_custom_google_root_has_no_public_price_and_masks_private_path(monkeypatch):
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://judge.example/protected/DO_NOT_SHOW")
+    storage = InMemoryStorage()
+    storage.insert_trace(_trace("google"))
+    config = {**_config(), "provider": "google", "model": "gemini-2.5-flash"}
+    preview = preview_evaluation(storage, tenant_id="local", config=config)
+    info = next(item for item in evaluator_environment()["providers"] if item["provider"] == "google")
+    assert info["customEndpointConfigured"]
+    assert preview["upperStaticListPriceUsd"] is None
+    assert preview["estimatedMaximumCostUsd"] is None
+    assert "DO_NOT_SHOW" not in str(preview)

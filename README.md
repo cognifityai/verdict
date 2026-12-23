@@ -133,6 +133,16 @@ Start the local dashboard against the same store:
 
 Open **Home** for a source-aware next step, recorded issues, and token usage. **Monitoring** leads to suggested setup, worker and issue status, source and agent groups, and model-call drift setup. **Investigation** opens linked run and event evidence. Groups includes bounded execution-status, tool-outcome, and explicitly application-reported boolean outcome previews, plus provider and model fields when genuine calls were captured. Outcome previews keep missing and conflicting reports visible and link recorded failures to runs. Recorded issues can be acknowledged or dismissed after inspecting their evidence. Saved change notes remain read-only; Verdict does not calculate whether an intended change improved results. These previews are descriptive, not statistical alerts or proof of task success. The model-call comparison separately previews eligible provider calls and cohort readiness before activation. **Evaluate** and **Report** remain available in the sidebar. No provider key is needed to capture and analyze local evidence.
 
+### Verify a coding task
+
+Open **Investigation → Runs**, expand a turn and choose **Verify this coding task**.
+A host operator links original source snapshots and independent acceptance and
+regression checks. Preview the evidence, confirm trusted local execution and
+reopen the report under **Evaluate → Saved Cases**. Compare attempts on the same
+starting code and checks. A judge's opinion cannot override a failed check.
+See [runner setup and limitations](docs/CODING_VERIFICATION.md) and
+[how evaluator definitions are retained](packages/verdict_eval/README.md#evaluator-identity).
+
 ## Production deployment
 
 The customer-managed, single-tenant path uses a dedicated PostgreSQL database.

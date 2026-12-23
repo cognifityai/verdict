@@ -329,6 +329,9 @@ class Judgment:
     evaluated_trace_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
+        from verdict.evaluator_identity import validate_identity
+
+        validate_identity(vars(self))
         if not isinstance(self.status, JudgmentStatus):
             self.status = JudgmentStatus(self.status)
 

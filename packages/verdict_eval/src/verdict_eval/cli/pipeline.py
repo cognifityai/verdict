@@ -704,7 +704,7 @@ def _run(args) -> int:
         except Exception as e:
             from verdict.schema import Judgment, JudgmentStatus
 
-            safe_error = redact_structure(str(e)) or "judge error"
+            safe_error = type(e).__name__
             storage.insert_judgment(
                 Judgment(
                     trace_id=t.trace_id,

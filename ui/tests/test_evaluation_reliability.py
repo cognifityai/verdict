@@ -914,3 +914,37 @@ def test_audit_only_selection_is_offered_by_the_read_models(reliability_store):
     storage.replace_agent_run_bundle(replace(bundle, turns=(replace(bundle.turns[0], response_truncated=True),),
                                              events=(marker,)))
     assert build_agent_runs_bundle(url, tenant="local", run_ids=("run-a",))["runs"][0]["historicalAuditAvailable"] is False
+
+
+def test_saved_audit_can_recompute_approved_definition_without_turn_text(reliability_store):
+    import hashlib
+    import json
+
+    storage, url = reliability_store
+    storage.replace_agent_run_bundle(history_bundle())
+    preview = preview_scoped(storage, tenant="local", config=audit_config(), storage_url=url)
+    definition = preview["evaluatorDefinition"]
+    assert definition["audit"]["policy"][0]["aggregation"] == "historical_all_turns"
+    assert definition["audit"]["system_parts"][1]
+    encoded = json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(encoded).hexdigest() == preview["evaluatorFingerprint"]
+    assert history_bundle().turns[0].user_request_redacted.encode() not in encoded
+
+
+def test_exact_version_survives_storage_even_when_empty(reliability_store):
+    from verdict.dashboard.app import evaluator_identity
+    from verdict.schema import Trace
+    from verdict_eval.judge import Judge, Rubric, RubricDimension
+    from verdict_eval.providers import FakeProvider
+
+    storage, _ = reliability_store
+    storage.insert_trace(Trace(trace_id="version", tenant_id="local"))
+    judge = Judge(FakeProvider('{"novel":{"verdict":"PASS","reasoning":"ok"}}'), "custom",
+                  Rubric("test", "", (RubricDimension("novel", "Check it."),)))
+    row = judge.judge(query="q", response="r", trace_id="version")
+    from packages.verdict.tests.judgment_fixtures import insert_current_judgment
+
+    insert_current_judgment(storage, row)
+    read = storage.list_judgments_for_trace("version")[0]
+    assert read.rubric_version == ""
+    assert evaluator_identity(vars(read))["definitionStatus"] == "exact"

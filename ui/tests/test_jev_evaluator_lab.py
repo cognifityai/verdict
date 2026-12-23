@@ -330,7 +330,10 @@ def test_jev_endpoint_is_approved_identity_and_run_target(monkeypatch):
     assert requests[0]["state"]["assistant_response"] == "Returns are allowed."
     assert requests[0]["__request_url__"].startswith("https://judge-b.example/api/")
     [saved] = storage.list_judgments_for_trace("trace-1")
-    assert saved.evaluator_config["base_url"] == "https://judge-b.example/api"
+    from verdict.judge_destination import endpoint_digest
+
+    assert "base_url" not in saved.evaluator_config
+    assert saved.evaluator_config["destination_v1"] == endpoint_digest("https://judge-b.example/api")
 
 
 def test_jev_calibration_rejects_changed_approved_file_or_destination(monkeypatch, tmp_path):

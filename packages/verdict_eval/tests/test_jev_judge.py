@@ -163,10 +163,10 @@ def test_pipeline_rejects_missing_jev_key_before_opening_storage(monkeypatch, tm
 def test_jev_default_and_custom_endpoint_are_part_of_identity(monkeypatch):
     monkeypatch.delenv("TYPESAFE_BASE_URL", raising=False)
     default = JevJudge()
-    assert default.evaluator_identity()["evaluator_config"]["base_url"] == DEFAULT_BASE_URL
+    assert default.base_url == DEFAULT_BASE_URL
     monkeypatch.setenv("TYPESAFE_BASE_URL", "  https://judge-a.example/api/  ")
     custom = JevJudge()
-    assert custom.evaluator_identity()["evaluator_config"]["base_url"] == (
+    assert custom.base_url == (
         "https://judge-a.example/api"
     )
     assert custom.evaluator_identity()["evaluator_fingerprint"] != (
