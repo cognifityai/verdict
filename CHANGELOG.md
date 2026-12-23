@@ -6,6 +6,31 @@ the product is refined.
 
 ## [Unreleased]
 
+## [0.1.0b10] - 2026-12-23
+
+### Added
+
+- Opt-in trusted local coding-task verification: register original pinned
+  snapshots and independent acceptance/regression checks, preview and approve
+  execution, save a report, and compare compatible attempts. The POSIX runner
+  is not a sandbox. Failed executed checks remain failed regardless of an LLM
+  judgment; passing selected checks leaves other requirements unverified.
+- Reviewable evaluator definitions bind the models, original rubric and prompts,
+  effective configuration, decoder and destination. Sensitive or oversized
+  definitions retain a digest instead. Existing fingerprint-only rows stay
+  readable. New identities require new calibration and monitor references.
+- An offline coding-alignment script reports independently labeled development
+  and held-out results with abstention/error/missing coverage. It makes no
+  provider calls and does not establish live judge accuracy. Coding-attempt
+  comparisons remain descriptive and separate from prospective trace monitoring.
+
+### Fixed
+
+- Invalid evaluator definitions no longer supply decisive labels through
+  dashboard summaries, linked calls, scoped review replay or session exports,
+  and cannot suppress reevaluation as completed. Source freshness remains a
+  separate property. SQLite and PostgreSQL preserve JSON types and decode once.
+
 ## [0.1.0b9] - 2026-12-21
 
 ### Added

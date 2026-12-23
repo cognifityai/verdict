@@ -13,9 +13,9 @@ from importlib import metadata
 from typing import Any
 from urllib.parse import urlsplit
 
-TARGET_VERSION = "0.1.0b9"
+TARGET_VERSION = "0.1.0b10"
 UPGRADE_VERSIONS = {f"0.1.0a{release}" for release in range(5, 24)} | {
-    "0.1.0b1", "0.1.0b2", "0.1.0b3", "0.1.0b4", "0.1.0b5", "0.1.0b6", "0.1.0b7", "0.1.0b8"
+    "0.1.0b1", "0.1.0b2", "0.1.0b3", "0.1.0b4", "0.1.0b5", "0.1.0b6", "0.1.0b7", "0.1.0b8", "0.1.0b9"
 }
 REQUIRED_DISTRIBUTIONS = (
     "cognifity-verdict",
