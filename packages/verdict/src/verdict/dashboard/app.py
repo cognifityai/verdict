@@ -1665,11 +1665,6 @@ def build_agent_run_detail(
                 identity = evaluator_identity(judgment)
                 invalid = identity["definitionStatus"] == "invalid"
                 dimensions = [] if invalid else _json_column(judgment, "dimensions", [])
-                if isinstance(dimensions, str):
-                    try:
-                        dimensions = json.loads(dimensions)
-                    except json.JSONDecodeError:
-                        dimensions = []
                 safe_dimensions = []
                 for dimension in dimensions if isinstance(dimensions, list) else []:
                     if len(safe_dimensions) >= MAX_DASHBOARD_DIMENSIONS:

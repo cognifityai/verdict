@@ -154,7 +154,8 @@ def test_invalid_scoped_definition_withholds_replay_api_and_export(reliability_s
     assert provider.calls == 1
 
 
-def test_invalid_linked_trace_identity_withholds_run_event_labels(reliability_store):
+@pytest.mark.parametrize("corruption", ["definition", "encoded_dimensions"])
+def test_invalid_linked_trace_identity_withholds_run_event_labels(reliability_store, corruption):
     storage, url = reliability_store
     trace = _trace(storage)
     bundle = history_bundle()
@@ -174,14 +175,21 @@ def test_invalid_linked_trace_identity_withholds_run_event_labels(reliability_st
         assert before.json()["events"][0]["judgment"]["dimensions"][0]["verdict"] == "pass"
         changed = copy.deepcopy(result.evaluator_config)
         changed["definition"]["system_prompt"] += " Changed after execution."
-        _update(url, "UPDATE judgments SET evaluator_config_json=? WHERE judgment_id=?",
-                "UPDATE judgments SET evaluator_config=%s::jsonb WHERE judgment_id=%s",
-                (json.dumps(changed), result.judgment_id))
+        if corruption == "definition":
+            _update(url, "UPDATE judgments SET evaluator_config_json=? WHERE judgment_id=?",
+                    "UPDATE judgments SET evaluator_config=%s::jsonb WHERE judgment_id=%s",
+                    (json.dumps(changed), result.judgment_id))
+        else:
+            # A JSON string containing a list is not a stored list of scores.
+            encoded = json.dumps(json.dumps([{"name": "shape", "verdict": "pass"}]))
+            _update(url, "UPDATE judgments SET dimensions_json=? WHERE judgment_id=?",
+                    "UPDATE judgments SET dimensions=%s::jsonb WHERE judgment_id=%s",
+                    (encoded, result.judgment_id))
         response = client.get("/api/runs/" + bundle.run.run_id)
         assert response.status_code == 200
         view = response.json()["events"][0]["judgment"]
-        assert view["definitionStatus"] == "invalid"
-        assert view["status"] == "error"
+        assert view["definitionStatus"] == ("invalid" if corruption == "definition" else "exact")
+        assert view["status"] == ("error" if corruption == "definition" else "completed")
         assert view["dimensions"] == []
 
 
