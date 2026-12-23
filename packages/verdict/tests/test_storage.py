@@ -1568,9 +1568,9 @@ def test_postgres_judgment_query_uses_fixed_columns_and_maps_them_in_order():
     created_at = datetime(2026, 8, 16, tzinfo=timezone.utc)
     row = (
         "judgment-1", "trace-1", "rubric", "2", created_at,
-        ["judge-a"],
-        [{"name": "quality", "verdict": "pass", "reasoning": "ok", "judge_model": "judge-a"}],
-        True, "openai", {"model": "judge-a"}, "fp-1", ["quality"],
+        json.dumps(["judge-a"]),
+        json.dumps([{"name": "quality", "verdict": "pass", "reasoning": "ok", "judge_model": "judge-a"}]),
+        True, "openai", json.dumps({"model": "judge-a"}), "fp-1", json.dumps(["quality"]),
         "completed", None, "a" * 64,
     )
 
