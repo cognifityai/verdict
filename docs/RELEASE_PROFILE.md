@@ -1,4 +1,4 @@
-# Run a pilot with Verdict 0.1.0b9
+# Run a pilot with Verdict 0.1.0b10
 
 Use this profile to demonstrate Verdict on captured application agents and
 verified provider calls without presenting the beta as production-ready. The
@@ -18,13 +18,13 @@ python -m pip check
 python -c "import verdict, verdict_eval, verdict_inspect; print(verdict.__version__, verdict_eval.__version__, verdict_inspect.__version__)"
 ```
 
-For this release, the final command prints `0.1.0b9 0.1.0b9 0.1.0b9`. Add the `postgres`
+For this release, the final command prints `0.1.0b10 0.1.0b10 0.1.0b10`. Add the `postgres`
 extra only when the existing deployment uses PostgreSQL. Back up an existing
 store and dependency lockfile before upgrading; the additive migrations
 preserve existing trace and evaluation tables.
 
 For a container deployment, use the versioned image
-`ghcr.io/cognifityai/verdict:0.1.0b9` after the release workflow succeeds.
+`ghcr.io/cognifityai/verdict:0.1.0b10` after the release workflow succeeds.
 It provides the dashboard and the matching eval package. Run PostgreSQL
 separately, keep its port private, and supply the storage URL and dashboard
 credentials through the deployment's secret mechanism. The image binds
@@ -102,6 +102,22 @@ persist deterministic findings. Prospective statistical monitoring still
 operates on genuine provider model-call traces only. Notifications and external
 judge calls need separate configuration and approval.
 
+### Optional coding-task verification
+
+With trusted original snapshots and independently reviewed checks, use
+**Investigation → Runs → Verify this coding task**. The host must configure
+`VERDICT_CODING_CHECKS` and the user must preview and confirm execution.
+This POSIX runner has host filesystem and network access; it is not a sandbox.
+A passing selected check does not establish all task requirements. A failed
+executed check cannot be overridden by a conversation judge. Saved attempt
+comparisons are descriptive. See [Coding Verification](CODING_VERIFICATION.md).
+
+New evaluator fingerprints bind retained definitions or sensitive-content
+digests. Existing rows remain historical; recalibrate and establish a new
+Monitor reference when adopting the new identity. Invalid evaluator definitions
+supply error coverage, not decisive scores. Live judge accuracy is not
+established by the synthetic regression suite.
+
 ## 4. Use supported intent grouping deliberately
 
 The supported versioned-registry path is exact-key `explicit` grouping. Stamp a
@@ -150,7 +166,7 @@ semantic quality.
 
 The pilot is ready to show only when all of these are true:
 
-1. All three installed packages report `0.1.0b9` and `python -m pip check` passes.
+1. All three installed packages report `0.1.0b10` and `python -m pip check` passes.
 2. The application uses only a provider entry point in the supported column.
 3. `buffered_writes` is `False`; content capture is approved for the named pilot
    data or explicitly disabled before collection.

@@ -41,7 +41,7 @@ from verdict.trace import (
     workload_context,
 )
 
-__version__ = "0.1.0b9"
+__version__ = "0.1.0b10"
 
 __all__ = [
     "AgentEvent",

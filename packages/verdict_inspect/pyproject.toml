@@ -1,6 +1,6 @@
 [project]
 name = "cognifity-verdict-inspect"
-version = "0.1.0b9"
+version = "0.1.0b10"
 description = "Verdict Inspect — analyze chat exports for drift, hedging, refusals, and quality. Drop in a ChatGPT, Claude.ai, OpenAI-format, or agent-session export, get a report."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "cognifity-verdict-eval>=0.1.0b9,<0.1.0b10",
+    "cognifity-verdict-eval>=0.1.0b10,<0.1.0b11",
     "click>=8.1",
 ]
 
