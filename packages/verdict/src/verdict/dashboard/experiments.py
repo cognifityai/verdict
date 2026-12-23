@@ -64,25 +64,29 @@ def _stop_worker_group(worker: subprocess.Popen) -> None:
             stream.close()
 
 
-def _run_worker(request: bytes, timeout: int) -> tuple[int, bytes]:
+def _run_worker(request: bytes, timeout: int, *, argv=None, cwd=None, env=None,
+                cancel: threading.Event | None = None) -> tuple[int, bytes]:
     if os.name != "posix":
         raise OSError("experiment process-group cleanup requires POSIX")
     worker = subprocess.Popen(
-        [sys.executable, "-m", "verdict.dashboard.experiment_worker"],
+        argv or [sys.executable, "-m", "verdict.dashboard.experiment_worker"],
+        cwd=cwd, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    output = bytearray()
-    sent = 0
-    deadline = time.monotonic() + timeout
-    with selectors.DefaultSelector() as selector:
-        assert worker.stdin is not None and worker.stdout is not None
-        os.set_blocking(worker.stdin.fileno(), False)
-        os.set_blocking(worker.stdout.fileno(), False)
-        selector.register(worker.stdin, selectors.EVENT_WRITE)
-        selector.register(worker.stdout, selectors.EVENT_READ)
-        try:
+    try:
+        output = bytearray()
+        sent = 0
+        deadline = time.monotonic() + timeout
+        with selectors.DefaultSelector() as selector:
+            assert worker.stdin is not None and worker.stdout is not None
+            os.set_blocking(worker.stdin.fileno(), False)
+            os.set_blocking(worker.stdout.fileno(), False)
+            selector.register(worker.stdin, selectors.EVENT_WRITE)
+            selector.register(worker.stdout, selectors.EVENT_READ)
             while selector.get_map() or worker.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("verification cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(worker.args, timeout)
@@ -105,13 +109,8 @@ def _run_worker(request: bytes, timeout: int) -> tuple[int, bytes]:
                             if len(output) > _MAX_WORKER_OUTPUT:
                                 raise ValueError("runner output exceeded limit")
             return worker.returncode, bytes(output)
-        except BaseException:
-            _stop_worker_group(worker)
-            raise
-        finally:
-            for stream in (worker.stdin, worker.stdout):
-                if stream is not None and not stream.closed:
-                    stream.close()
+    finally:
+        _stop_worker_group(worker)
 
 
 def _configuration() -> tuple[str, dict[str, dict[str, Any]]]:
@@ -202,7 +201,7 @@ def _comparable_metrics(baseline: dict[str, Any], candidate: dict[str, Any]) -> 
     def mean(side: dict[str, Any], field: str) -> float | None:
         trials = side["trials"]
         values = [trial.get(field) for trial in trials]
-        if side["status"] == "unverified" or not all(
+        if side["status"] != "pass" or not all(
             type(value) in (int, float) and math.isfinite(value) and value >= 0
             for value in values
         ):
@@ -214,13 +213,16 @@ def _comparable_metrics(baseline: dict[str, Any], candidate: dict[str, Any]) -> 
     bases = {trial.get("costBasis") for side in (baseline, candidate) for trial in side["trials"]}
     return {
         "taskElapsedMs": elapsed if None not in elapsed else None,
-        "reportedCostUsd": costs if None not in costs and len(bases) == 1 else None,
-        "reportedCostBasis": next(iter(bases)) if None not in costs and len(bases) == 1 else None,
+        "reportedCostUsd": costs if None not in costs and len(bases) == 1 and all(bases) else None,
+        "reportedCostBasis": next(iter(bases)) if None not in costs and len(bases) == 1 and all(bases) else None,
     }
 
 
 def register_experiment_routes(app, setup: SetupRoutes) -> None:
+    from verdict.dashboard.coding_verification import coding_history, register_coding_routes
+
     store = ControlStore(setup.storage_url)
+    register_coding_routes(app, setup, store, _RUN_LOCK)
 
     @app.get("/api/experiments")
     def list_experiments(request: Request):
@@ -237,7 +239,10 @@ def register_experiment_routes(app, setup: SetupRoutes) -> None:
             (row for row in rows if row["kind"] == "experiment"),
             key=lambda row: (str(row["createdAt"]), str(row["documentId"])), reverse=True,
         )
+        coding = coding_history(setup.tenant_id, experiments)
+        experiments = [item for item in experiments if not item["payload"].get("type")]
         return {
+            **coding,
             "caseSets": case_sets[:20], "caseSetsTruncated": len(case_sets) > 20,
             "experiments": experiments[:20], "experimentsTruncated": len(experiments) > 20,
             "runnerConfigured": bool(variants),

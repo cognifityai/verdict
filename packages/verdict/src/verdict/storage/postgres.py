@@ -3987,8 +3987,8 @@ class PostgresStorage:
         return Judgment(
             judgment_id=row[0],
             trace_id=row[1],
-            rubric_name=row[2] or "default",
-            rubric_version=row[3] or "1",
+            rubric_name=row[2] if row[2] is not None else "default",
+            rubric_version=row[3] if row[3] is not None else "1",
             created_at=row[4],
             judge_models=row[5]
             if isinstance(row[5], list)

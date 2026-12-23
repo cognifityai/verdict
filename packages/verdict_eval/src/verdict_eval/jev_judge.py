@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from verdict.client import workload_context
+from verdict.evaluator_identity import identity
+from verdict.judge_destination import endpoint_digest
 from verdict.schema import DimensionScore, Judgment, Verdict
 
-from verdict_eval.judge import DEFAULT_RUBRIC, Rubric, _fingerprint, _rubric_payload
+from verdict_eval.judge import DEFAULT_RUBRIC, Rubric, _rubric_payload
 
 _INSTRUCTIONS = (
     "Evaluate assistant_response for this rubric dimension independently. "
@@ -89,11 +91,12 @@ class JevJudge:
         config = {
             "answer_type": "choice",
             "skip_context_dependent_when_missing": self.skip_context_dependent_when_missing,
-            "base_url": self.base_url,
+            "destination_v1": endpoint_digest(resolve_jev_base_url(self.base_url)),
+            "output_contract": "jev-choice-v1",
         }
         payload = {
             "provider": "jev",
-            "model": self.model,
+            "models": [self.model],
             "rubric": _rubric_payload(rubric),
             "rubric_name": rubric.name,
             "rubric_version": rubric.version,
@@ -102,15 +105,7 @@ class JevJudge:
             "state_fields": ["user_query", "assistant_response", "retrieved_context"],
             "config": config,
         }
-        return {
-            "evaluator_provider": "jev",
-            "evaluator_config": config,
-            "evaluator_fingerprint": _fingerprint(payload),
-            "expected_dimensions": [d.name for d in rubric.dimensions],
-            "rubric_name": rubric.name,
-            "rubric_version": rubric.version,
-            "judge_models": [self.model],
-        }
+        return identity(payload)
 
     def judge(
         self,
@@ -122,8 +117,9 @@ class JevJudge:
         tool_evidence: str | None = None,
         next_message: str | None = None,
     ) -> Judgment:
-        identity = self.evaluator_identity(context)
-        dimensions = self.score(
+        frozen = replace(self)
+        identity = frozen.evaluator_identity(context)
+        dimensions = frozen.score(
             query=query, response=response, context=context,
             tool_evidence=tool_evidence, next_message=next_message,
         )

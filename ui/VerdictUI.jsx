@@ -1,3 +1,4 @@
+import { EvaluatorDefinition } from "./EvaluatorDefinition.jsx";
 import React, { useState, useEffect, useRef } from "react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -616,6 +617,7 @@ function Dashboard({ data = EMPTY, onExit, source = "loading", onReload, onEvalu
                   ? "Select one evaluator before reading judgment summaries or trace verdicts."
                   : "All judgment summaries and trace verdicts below use only this evaluator identity."}
               </div>
+              <EvaluatorDefinition status={evaluation.selectedIdentity?.definitionStatus} definition={evaluation.selectedIdentity?.config?.definition} />
             </div>
             <select aria-label="Evaluator identity" value={evaluation.selectedId || ""}
               disabled={reloading}

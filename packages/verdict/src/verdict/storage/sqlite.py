@@ -3989,8 +3989,8 @@ class SQLiteStorage:
         return Judgment(
             judgment_id=row["judgment_id"],
             trace_id=row["trace_id"],
-            rubric_name=row["rubric_name"] or "default",
-            rubric_version=row["rubric_version"] or "1",
+            rubric_name=row["rubric_name"] if row["rubric_name"] is not None else "default",
+            rubric_version=row["rubric_version"] if row["rubric_version"] is not None else "1",
             created_at=_parse_iso(row["created_at"]) or datetime.now(timezone.utc),
             judge_models=json.loads(row["judge_models_json"]) if row["judge_models_json"] else [],
             dimensions=dims,

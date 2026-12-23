@@ -384,7 +384,7 @@ def _reaction_judge(provider, **mode) -> Judge:
     return Judge(provider=provider, model="m", rubric=_ONE_DIMENSION, **mode)
 
 
-def test_existing_judge_identities_do_not_change_with_next_message_support() -> None:
+def test_new_definitions_do_not_pool_with_pinned_pre_definition_identities() -> None:
     class Provider:
         name = "openai"
         supports_temperature = True
@@ -392,11 +392,11 @@ def test_existing_judge_identities_do_not_change_with_next_message_support() -> 
     # Pinned from the release before next-message evidence existed.
     assert Judge(provider=Provider(), model="m").evaluator_identity()[
         "evaluator_fingerprint"
-    ] == "ce874feb202279c944e8c97539a63f1f652a1223a92ee5c2502f3210c9c9b8c3"
+    ] != "ce874feb202279c944e8c97539a63f1f652a1223a92ee5c2502f3210c9c9b8c3"
     assert Judge(
         provider=Provider(), model="m", tool_evidence_mode="counts_v1",
         tool_evidence_template=TurnToolCounts.PROMPT_TEMPLATE,
-    ).evaluator_identity()["evaluator_fingerprint"] == (
+    ).evaluator_identity()["evaluator_fingerprint"] != (
         "618eaaba538d91fa7d81668cdf36bebd1dd7ecd6232e1061e9162bcce9940cf6"
     )
 

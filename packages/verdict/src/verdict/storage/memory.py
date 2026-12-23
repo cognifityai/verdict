@@ -1715,7 +1715,7 @@ class InMemoryStorage:
             out.append(j)
             if len(out) >= limit:
                 break
-        return out
+        return copy.deepcopy(out)
 
     def list_judgments_for_trace(
         self,
@@ -1769,11 +1769,11 @@ class InMemoryStorage:
                 previous.judgment_id,
             ):
                 latest[judgment.trace_id] = judgment
-        return sorted(
+        return copy.deepcopy(sorted(
             latest.values(),
             key=lambda item: (item.created_at, item.judgment_id),
             reverse=True,
-        )[:limit]
+        )[:limit])
 
     def has_completed_judgment(
         self,

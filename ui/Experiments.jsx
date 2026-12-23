@@ -1,3 +1,4 @@
+import { CodingHistory } from "./CodingVerification.jsx";
 import React, { useEffect, useState } from "react";
 
 const C = { border: "#26332e", sub: "#94a39d", green: "#4ee1aa", amber: "#f2b84b", red: "#ff6b6b" };
@@ -88,7 +89,8 @@ export function Experiments({ root, token, draft = null }) {
   return <section className="border p-5 space-y-4" style={{ borderColor: C.border }}>
     <div><div className="text-xs font-mono" style={{ color: C.green }}>SAVED CASES</div>
       <h2 className="font-semibold mt-1">Test a change on the same tasks</h2>
-      <p className="text-sm mt-2" style={{ color: C.sub }}>Review runnable inputs and expected behavior, then compare a fixed case set across two locally configured application versions. This invokes only the trusted runner configured on this host.</p></div>
+      <p className="text-sm mt-2" style={{ color: C.sub }}>For code, open a turn in Investigation → Runs and choose Verify this coding task. Compare saved attempts here. For text, review inputs and expected output below, then compare two versions with the configured local runner.</p></div>
+    <CodingHistory key={root} data={data} root={root} token={authorization} refresh={refresh} />
     {view.loading && <p role="status" className="text-sm">Loading saved cases…</p>}
     {view.error && <p role="alert" className="text-sm" style={{ color: C.red }}>{view.error}</p>}
     {draft && <p className="border p-3 text-xs" style={{ borderColor: C.amber, color: C.amber }}>

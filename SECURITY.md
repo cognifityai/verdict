@@ -21,6 +21,22 @@ before any public disclosure.
 This is an early public release. Security fixes are applied to the latest tagged
 release and the default branch only. There is no long-term-support branch yet.
 
+## Local verification and judge egress
+
+Enable [coding checks](docs/CODING_VERIFICATION.md) only on a trusted local
+POSIX host. Protect the host configuration and independent scripts from
+project edits. Verification requires confirmation and runs in temporary copies
+with a minimal environment. Code still has the host user's filesystem and
+network access. A malicious project could alter other files, read local
+credentials or detach processes. Do not enable this runner for untrusted
+code or expose it to untrusted dashboard users.
+
+Coding checks make no automatic judge requests. Optional evaluator actions
+can send selected evidence and the actual rubric to the approved provider.
+Withholding a sensitive definition from storage does not redact the instructions
+sent to the judge. Inspect inputs, destination and budget before approval.
+Treat captured evidence, prompts, saved reports and exports as sensitive.
+
 ## Scope notes
 
 A few things that are by design rather than vulnerabilities:

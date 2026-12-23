@@ -31,6 +31,8 @@ from verdict.dashboard.scoped_evidence import paired_evidence, suitability
 from verdict.dashboard.setup_routes import SetupRoutes
 from verdict.dashboard.spend_limit import within_static_spend_limit
 from verdict.dashboard.storage_url import is_postgres_storage
+from verdict.evaluator_identity import definition_status, retained_definition
+from verdict.evaluator_identity import fingerprint as definition_fingerprint
 from verdict.evidence import (
     AgentEventType,
     EvidenceState,
@@ -547,6 +549,60 @@ def historical_audit_allowed(evidence: dict) -> bool:
             and evidence["suitability"]["state"] != "unavailable")
 
 
+def _scoped_metadata(provider, model, scope, rubric, summary, policy, max_output):
+    return {
+        "provider": provider, "model": model, "scope": scope,
+        "rubric": summary, "promptVersion": _PROMPT_VERSION,
+        "criteria": [{"name": d.name, "description": d.description} for d in rubric.dimensions],
+        "evaluationMode": "historical_audit" if policy else "original_response",
+        "auditPolicies": [{"dimension": name, **rules} for name, rules in (policy or {}).items()],
+        "outputAllowance": {"requested": max_output, "maximum": _output_maximum(provider, model, max_output, 1)},
+    }
+
+
+def _scoped_definition(identity, scope, rubric, policy, max_output):
+    # Control documents disallow secret-like keys, including "token".
+    definition = json.loads(_canonical(identity["evaluator_config"]["definition"]))
+    config = definition.get("config", {})
+    if "max_tokens" in config:
+        config["answer_budget"] = config.pop("max_tokens")
+    _, destination_binding, _ = _destination(identity["evaluator_provider"], identity)
+    definition.update(scope=scope, promptVersion=_PROMPT_VERSION,
+                      citationRequest=_CITATION_REQUEST, destinationApproval=destination_binding)
+    if policy:
+        from verdict_eval.historical_audit import prompt_definition
+
+        definition["audit"] = prompt_definition(rubric, policy)
+        definition["audit"]["json_mode_applied"] = identity["evaluator_provider"] == "openai"
+    metadata = _scoped_metadata(identity["evaluator_provider"], identity["judge_models"][0],
+                                scope, rubric, _rubric_summary(rubric, identity), policy, max_output)
+    definition["metadataDigest"] = definition_fingerprint(metadata)
+    try:
+        _safe_json(definition)
+        if "withheld" not in definition and "withheld" not in retained_definition(definition):
+            return definition
+    except ValueError:
+        pass
+    return {"schema": definition["schema"], "withheld": definition_fingerprint(definition),
+            "metadataDigest": definition_fingerprint(redact_structure(metadata))}
+
+
+def _definition_status(payload):
+    definition = payload.get("evaluatorDefinition")
+    try:
+        status = definition_status(definition, payload.get("evaluatorFingerprint"))
+        if definition is not None:
+            metadata = {key: payload[key] for key in (
+                "provider", "model", "scope", "rubric", "promptVersion", "criteria",
+                "evaluationMode", "auditPolicies", "outputAllowance",
+            )}
+            if definition["metadataDigest"] != definition_fingerprint(metadata):
+                return "invalid"
+        return status
+    except (KeyError, TypeError, ValueError):
+        return "invalid"
+
+
 def _plan(storage, tenant: str, config: dict[str, Any],
           storage_url: str | None = None) -> tuple[dict[str, Any], Any]:
     mode = config.get("evaluationMode", "original_response")
@@ -586,13 +642,9 @@ def _plan(storage, tenant: str, config: dict[str, Any],
     evidence = _projection(storage, tenant, selection, storage_url)
     identity = _judge(_IdentityOnlyProvider(provider), model, rubric, max_output,
                       skip_context_dependent_when_missing=False).evaluator_identity(None)
-    audit_identity = None
-    if audit:
-        audit_identity = [historical_audit.VERSION, historical_audit.PROMPT_FINGERPRINT, policy]
-    destination, destination_binding, _ = _destination(provider, identity)
-    identity_fp = hashlib.sha256(_canonical([
-        _PROMPT_VERSION, config["scope"], identity["evaluator_fingerprint"], destination_binding, audit_identity,
-    ])).hexdigest()
+    destination, _, _ = _destination(provider, identity)
+    definition = _scoped_definition(identity, config["scope"], rubric, policy, max_output)
+    identity_fp = definition_fingerprint(definition)
     fingerprint = hashlib.sha256(_canonical([
         tenant, evidence["evidenceFingerprint"], identity_fp,
     ])).hexdigest()
@@ -616,6 +668,7 @@ def _plan(storage, tenant: str, config: dict[str, Any],
         "rubric": _rubric_summary(rubric, identity), "evaluatorFingerprint": identity_fp,
         "promptVersion": _PROMPT_VERSION, "planFingerprint": fingerprint,
         "baseEvaluatorFingerprint": identity["evaluator_fingerprint"],
+        "evaluatorDefinition": definition,
         "plannedCalls": 1 if eligible else 0, "coverage": evidence["coverage"],
         "unavailableReason": reason, "evaluationMode": mode,
         "suitability": evidence["suitability"], "requestedOutputTokens": max_output,
@@ -624,7 +677,7 @@ def _plan(storage, tenant: str, config: dict[str, Any],
         "evidencePreview": evidence, "estimatedInputTokens": input_estimate if eligible else 0,
         "maximumOutputTokens": output_max,
         "estimatedMaximumCostUsd": compute_cost_usd(model, input_estimate, output_max)
-        if eligible and provider != "jev" else None,
+        if eligible and _uses_public_list_price(provider) else None,
         "destination": destination, "externalEgressRequired": True,
     }
     preview["upperStaticListPriceUsd"] = _upper_static_cost(preview, rubric)
@@ -649,6 +702,11 @@ def preview_scoped(storage, *, tenant: str, config: dict[str, Any],
         saved = _saved_result(ControlStore(storage_url), tenant, preview["planFingerprint"])
         if saved is not None:
             preview["savedResult"] = saved
+    # Keep the actual approved instructions in the internal plan. This copy
+    # goes back to the browser and must not echo a withheld criterion.
+    if "withheld" in preview["evaluatorDefinition"]:
+        for key in ("evidenceSelection", "model", "rubric"):
+            preview[key] = redact_structure(preview[key])
     return preview
 
 
@@ -664,6 +722,9 @@ def _saved_result(store: ControlStore, tenant: str, plan_fingerprint: str) -> di
 def _result_view(payload: dict) -> dict:
     """Keep response maps compatible while storage uses bounded typed lists."""
     result = dict(payload)
+    result["definitionStatus"] = _definition_status(result)
+    if result["definitionStatus"] == "invalid":
+        result.pop("evaluatorDefinition", None)
     if "criteria" in result:
         result["criterionDescriptions"] = {item["name"]: item["description"] for item in result["criteria"]}
     if "auditPolicies" in result:
@@ -691,7 +752,7 @@ def _result_metadata(preview: dict, rubric) -> dict:
     """One durable envelope, checked before egress and reused for terminal results."""
     evidence = preview["evidencePreview"]
     return {
-        "scope": evidence["scope"], "runId": evidence["runId"],
+        "runId": evidence["runId"],
         "sessionId": evidence.get("sessionId"), "sourceKind": evidence.get("sourceKind"),
         "runIds": evidence.get("runIds"),
         **({"turnId": evidence["turnId"]}
@@ -700,14 +761,9 @@ def _result_metadata(preview: dict, rubric) -> dict:
         "evidenceFingerprint": evidence["evidenceFingerprint"],
         "evidenceReferences": evidence["evidenceReferences"],
         "evaluatorFingerprint": preview["evaluatorFingerprint"],
-        "provider": preview["provider"], "model": preview["model"],
-        "rubric": preview["rubric"], "promptVersion": _PROMPT_VERSION,
-        "criteria": [{"name": d.name, "description": d.description} for d in rubric.dimensions],
-        "evaluationMode": preview["evaluationMode"],
-        "auditPolicies": [{"dimension": name, **definition}
-                          for name, definition in (preview["auditPolicy"] or {}).items()],
-        "outputAllowance": {"requested": preview["requestedOutputTokens"],
-                            "maximum": preview["maximumOutputTokens"]},
+        "evaluatorDefinition": preview["evaluatorDefinition"],
+        **_scoped_metadata(preview["provider"], preview["model"], preview["scope"], rubric,
+                           preview["rubric"], preview["auditPolicy"], preview["requestedOutputTokens"]),
         "suitability": preview["suitability"], "evidenceCurrent": False,
         "evaluatedAt": "2000-01-01T00:00:00.000000+00:00",
         "evidenceSelection": preview["evidenceSelection"],
@@ -744,6 +800,10 @@ def _execute_scoped_locked(storage, *, storage_url: str, tenant: str,
                    preview["requestedOutputTokens"], skip_context_dependent_when_missing=False)
     base_identity = judge.evaluator_identity(None)
     if base_identity["evaluator_fingerprint"] != preview["baseEvaluatorFingerprint"]:
+        raise ValueError("judge provider behavior changed after preview")
+    actual = _scoped_definition(base_identity, preview["scope"], rubric,
+                                preview["auditPolicy"], preview["requestedOutputTokens"])
+    if definition_fingerprint(actual) != preview["evaluatorFingerprint"]:
         raise ValueError("judge provider behavior changed after preview")
     evidence = preview["evidencePreview"]
     audit_result = {}
@@ -869,6 +929,8 @@ def schedule_scoped_once(storage, *, storage_url: str, tenant: str,
     if stored_config["scope"] == "followup_text":
         stored_config.pop("rubric")
     stored_config["maxOutput"] = preview["requestedOutputTokens"]
+    if redact_structure(stored_config) != stored_config:
+        raise ValueError("scheduled instructions cannot be retained safely for replay")
     document_id = secrets.token_hex(16)
     payload = {
         "config": stored_config,

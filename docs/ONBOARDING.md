@@ -1088,7 +1088,7 @@ without explanations; Verdict does not estimate Jev charges. The existing
 Monitor statistics remain unchanged. Jev supports final Turn text but not the
 recorded tool-count option.
 If `TYPESAFE_BASE_URL` is set, the preview shows its effective URL;
-Verdict pins that URL in the Jev evaluator identity and in the SDK call.
+Verdict pins that destination for the SDK call and retains its digest in the evaluator identity.
 Dashboard label-set calibration sends query/response text and the rubric without
 automatic redaction. Inspect the file before approving. The dashboard requires
 a positive approved USD limit at least as high as its static list-price bound;
@@ -1147,6 +1147,14 @@ paths by fingerprint. A changed destination requires a fresh preview.
 Results predating destination binding remain in history. Select the new
 evaluator and start a new reference before comparing its scores. Unknown
 local model names remain unpriced.
+Custom gateways have no public list-price bound. Calibrate a new evaluator
+and start a separate reference cohort before comparing scores from a changed destination.
+
+For code, use **Verify this coding task** on the selected turn. The
+[host setup guide](CODING_VERIFICATION.md) covers captured snapshots,
+protected checks, approval and reopening comparisons in **Saved Cases**.
+This local workflow does not contact a judge. A scheduled judge evaluation requires instructions that can be stored exactly and safely for replay.
+
 Without saved tab preferences, the default selection is every evidence-complete,
 not-yet-evaluated Trace in the bounded 10,000-Trace scan; an optional numeric
 cap remains available. In the same browser tab, the evaluation unit, tool-count

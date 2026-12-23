@@ -1,3 +1,4 @@
+import { EvaluatorDefinition } from "./EvaluatorDefinition.jsx";
 import React, { useEffect, useState } from "react";
 
 const C = { border: "#26332e", sub: "#94a39d", amber: "#f2b84b", red: "#ff6b6b", green: "#4ee1aa" };
@@ -149,6 +150,7 @@ export function ScopedEvaluate({ root, scope, runId = null, turnId = null, event
       </div>}
       {result && current && <div className="border p-3" style={{ borderColor: C.border }}>
         <p>Evaluation {result.status} · evidence {result.coverage} · evaluator {result.evaluatorFingerprint}</p>
+        <EvaluatorDefinition status={result.definitionStatus} definition={result.evaluatorDefinition} />
         {result.evidenceStatus === "stale" && <p role="status" style={{ color: C.amber }}>Evidence changed. This saved assessment is historical and has not been rewritten.</p>}
         {result.dimensions?.map((item) => <div key={item.name} className="mt-2">
           <p>{item.name}: {item.verdict}{["linked", "linked_unverified_support"].includes(item.citationStatus) ? " · Linked evidence; support unverified" : " · Uncited judge opinion"} · {item.explanation} {item.evidenceReferences?.join(", ")}</p>

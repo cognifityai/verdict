@@ -275,6 +275,10 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
     Newer schema fields are included whenever present so complete identities
     never collapse into historical incomplete identities.
     """
+    return _identity_view(_identity_fields(row))
+
+
+def _identity_fields(row):
     models = _json_column(row, "judge_models", [])
     config = _json_column(row, "evaluator_config", {})
     expected_dimensions = _json_column(row, "expected_dimensions", [])
@@ -291,8 +295,30 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
         ),
         "fingerprint": fingerprint,
     }
+    if "identity_schema" in canonical["config"]:
+        canonical["rubricName"] = _row_value(row, "rubric_name")
+        canonical["rubricVersion"] = _row_value(row, "rubric_version")
+    return canonical
+
+
+def _identity_view(canonical):
+    provider, fingerprint = canonical["provider"], canonical["fingerprint"]
+    from verdict.evaluator_identity import validate_identity
+    from verdict.redaction import redact_structure
+
+    try:
+        retention = validate_identity({
+            "evaluator_config": canonical["config"], "evaluator_fingerprint": fingerprint,
+            "rubric_name": canonical["rubricName"], "rubric_version": canonical["rubricVersion"],
+            "evaluator_provider": provider, "judge_models": canonical["models"],
+            "expected_dimensions": canonical["expectedDimensions"],
+        })
+    except ValueError:
+        retention = "invalid"
+        canonical["config"] = {}
+    canonical["config"] = redact_structure(canonical["config"])
     complete = bool(
-        provider
+        retention not in {"invalid", "missing"} and provider
         and fingerprint
         and canonical["models"]
         and canonical["expectedDimensions"]
@@ -315,6 +341,7 @@ def evaluator_identity(row: Mapping[str, Any]) -> dict:
         "fingerprint": fingerprint or None,
         "config": canonical["config"],
         "expectedDimensions": canonical["expectedDimensions"],
+        "definitionStatus": retention,
         "complete": complete,
         "label": f"{model_label} · {rubric_label}{identity_suffix}",
     }
@@ -1577,6 +1604,8 @@ def build_agent_run_detail(
                     continue
                 turn_judgments[row["turn_id"]] = {
                     "evaluatorFingerprint": row["evaluator_fingerprint"],
+                    "definitionStatus": evaluator_identity(vars(result))["definitionStatus"],
+                    "evaluatorDefinition": result.evaluator_config.get("definition"),
                     "toolEvidence": TOOL_EVIDENCE_MODE if mode == TOOL_EVIDENCE_MODE else "none",
                     "nextMessageEvidence": (
                         NEXT_MESSAGE_MODE if mode == NEXT_MESSAGE_MODE else "none"
@@ -1672,6 +1701,7 @@ def build_agent_run_detail(
             "turns": [{
                 "turnId": turn.turn_id, "sequence": turn.sequence,
                 "startedAt": _dashboard_time(turn.started_at),
+                "endedAt": _dashboard_time(turn.ended_at),
                 "status": turn.status.value,
                 "requestState": turn.request_state.value,
                 "responseState": turn.response_state.value,
@@ -3863,10 +3893,17 @@ def _build(
         if _table_exists(cur, "judgments")
         else ()
     )
+    # Validate once per distinct stored identity within this request. A cache
+    # keyed only by fingerprint would hide disagreeing rows.
+    validated = {}
     for row in judgment_rows:
         if row["trace_id"] not in ttime:
             continue
-        identity = evaluator_identity(row)
+        fields = _identity_fields(row)
+        key = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+        if key not in validated:
+            validated[key] = _identity_view(fields)
+        identity = validated[key]
         identity_by_id.setdefault(identity["id"], identity)
         identity_rows.append((identity, row))
     all_available_identities = sorted(

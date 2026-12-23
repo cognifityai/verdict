@@ -37,6 +37,7 @@ def page(title: str, script: str, root: Path = HERE) -> str:
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<link rel="icon" href="data:," />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
 <title>{title}</title>

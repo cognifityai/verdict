@@ -12,9 +12,44 @@ cohort comparisons live in the core Verdict Monitor workflow.
 rate is `PASS / (PASS + FAIL)`. `UNCLEAR`, missing dimensions, and judge errors
 remain visible as coverage states and do not enter that denominator.
 
-The evaluator identity includes the provider, model, rubric name/version,
-behavior-relevant configuration, expected dimensions, and an effective
-prompt/rubric fingerprint. Results from different identities are never pooled.
+## Evaluator identity
+
+New trace and turn judgments carry `verdict.evaluator.v2` in
+`evaluator_config["definition"]`. It records the requested models or ensemble
+components, effective rubric and context requirements, prompt and evidence
+templates, decoder contract, settings, and destination digest. Scoped results
+also bind the applicable citation or historical audit instructions and policy.
+The actual task, evidence and answer have separate identities.
+
+Check the fingerprint of a retained definition locally with Python.
+
+```python
+import hashlib
+import json
+
+definition = result.evaluator_config["definition"]
+encoded = json.dumps(definition, sort_keys=True, separators=(",", ":"), allow_nan=False)
+assert hashlib.sha256(encoded.encode()).hexdigest() == result.evaluator_fingerprint
+```
+
+An exact definition describes the evaluator inputs. It cannot guarantee
+identical provider behavior. A `withheld` digest in the definition or a
+component means sensitive or oversized instructions cannot be reconstructed.
+The calculation above then checks the retained envelope only. The dashboard
+distinguishes an invalid row, a historical fingerprint with no definition and
+a historical row with no usable fingerprint. Existing judgments are never
+rewritten. Recalibrate and establish a new Monitor reference for a new
+fingerprint. Do not combine rows across these versions.
+
+Native SDK adapters validate their bound client destination and disable redirects.
+Construct a new adapter after changing endpoints. LiteLLM remains available for
+standalone completions; its automatic routing does not establish a fixed judge
+destination. A custom judge provider must expose its actual `base_url` or a
+validated `destination_fingerprint` and keep its backend fixed. Never put
+credentials in a URL or prompts in routine logs.
+The dashboard's judge preview shows the sanitized destination. Approval
+sends selected evidence and instructions to that provider. Check local
+privacy and spending requirements before confirming.
 
 ```python
 from verdict_eval import DEFAULT_RUBRIC, Judge

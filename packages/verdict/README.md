@@ -84,6 +84,14 @@ For more event helpers and imports, read the
 
 ## Investigate, evaluate, monitor
 
+- **Verify this coding task** on a captured turn uses original, host-pinned
+  snapshots and protected local checks. Only run trusted code. Compare the
+  saved evidence under **Evaluate → Saved Cases**. See the
+  [setup guide](https://github.com/cognifityai/verdict/blob/main/docs/CODING_VERIFICATION.md).
+- New native judgments retain a versioned evaluator definition or a digest
+  when privacy or size prevents exact retention. Older judgments keep their
+  original identities. No database migration or speculative backfill is needed.
+
 - **Home and Investigation** show source-reported tokens, captured runs, and
   recorded issues. A finding links to the affected run or event. Missing
   usage or source coverage remains visible. Expanded Claude Code turns show

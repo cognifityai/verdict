@@ -9,6 +9,7 @@ an LLM. Never `from anthropic import ...` outside an adapter.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -437,7 +438,6 @@ class GoogleAdapter:
             raise ImportError(
                 "GoogleAdapter requires `pip install google-genai`"
             ) from e
-        import os
         key = api_key or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
         if not key:
             raise RuntimeError(

@@ -10,12 +10,11 @@ Decisions (see ADR-002):
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from verdict.client import workload_context
+from verdict.evaluator_identity import SCHEMA, fingerprint, identity
 from verdict.judge_destination import provider_destination
 from verdict.metrics import verdict_label
 from verdict.schema import DimensionScore, Judgment, Verdict
@@ -28,7 +27,12 @@ from verdict_eval.judge_output import (
     dimension_fields,
     is_truncated,
 )
-from verdict_eval.providers import CompletionRequest, FakeProvider, LLMProvider
+from verdict_eval.providers import (
+    CompletionRequest,
+    FakeProvider,
+    LLMProvider,
+    output_token_ceiling,
+)
 
 
 @dataclass(frozen=True)
@@ -189,11 +193,6 @@ def _temperature_applied(provider: object, model: str) -> bool:
     return bool(getattr(provider, "supports_temperature", True))
 
 
-def _fingerprint(payload: dict) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _rubric_payload(rubric: Rubric) -> list[dict]:
     return [
         {
@@ -273,6 +272,7 @@ class Judge:
             "requested_temperature": self.temperature,
             "temperature_applied": temperature_applied,
             "max_tokens": self.max_tokens,
+            "output_ceiling": output_token_ceiling(self.max_tokens, self.model),
             "skip_context_dependent_when_missing": (
                 self.skip_context_dependent_when_missing
             ),
@@ -303,15 +303,7 @@ class Judge:
             ),
             "config": config,
         }
-        return {
-            "evaluator_provider": provider,
-            "evaluator_config": config,
-            "evaluator_fingerprint": _fingerprint(fingerprint_payload),
-            "expected_dimensions": [dimension.name for dimension in rubric.dimensions],
-            "rubric_name": rubric.name,
-            "rubric_version": rubric.version,
-            "judge_models": [self.model],
-        }
+        return identity(fingerprint_payload)
 
     def judge(
         self,
@@ -324,8 +316,9 @@ class Judge:
         next_message: str | None = None,
     ) -> Judgment:
         """Run the judge on a single (query, response, optional context) tuple."""
-        identity = self.evaluator_identity(context)
-        dimensions = self.score(
+        frozen = replace(self)
+        identity = frozen.evaluator_identity(context)
+        dimensions = frozen.score(
             query=query, response=response, context=context,
             tool_evidence=tool_evidence, next_message=next_message,
         )
@@ -359,6 +352,7 @@ class Judge:
             temperature=self.temperature,
             max_tokens=self.max_tokens,
         )
+        requested_model = req.model
         with workload_context("judge"):
             resp = self.provider.complete(req)
         parsed = _parse_verdict_json(
@@ -370,7 +364,7 @@ class Judge:
                 name=d.name,
                 verdict=parsed[d.name]["verdict"],
                 reasoning=parsed[d.name]["reasoning"],
-                judge_model=self.model,
+                judge_model=requested_model,
             )
             for d in rubric.dimensions
         ]
@@ -414,21 +408,20 @@ class JudgeEnsemble:
     def evaluator_identity(self, context: str | None = None) -> dict:
         component_identities = [judge.evaluator_identity(context) for judge in self._judges]
         first = component_identities[0]
-        payload = {
-            "strategy": "majority_vote",
-            "components": component_identities,
-        }
-        return {
-            "evaluator_provider": "+".join(
-                identity["evaluator_provider"] for identity in component_identities
-            ),
-            "evaluator_config": payload,
-            "evaluator_fingerprint": _fingerprint(payload),
-            "expected_dimensions": first["expected_dimensions"],
+        components = [
+            item["evaluator_config"].get("definition") or {"schema": SCHEMA, "withheld": fingerprint(item)}
+            for item in component_identities
+        ]
+        return identity({
+            "provider": "+".join(item["evaluator_provider"] for item in component_identities),
+            "models": [model for item in component_identities for model in item["judge_models"]],
             "rubric_name": first["rubric_name"],
             "rubric_version": first["rubric_version"],
-            "judge_models": [judge.model for judge in self._judges],
-        }
+            "rubric": _rubric_payload(self._judges[0]._effective_rubric(context)),
+            "config": {"strategy": "majority_vote", "tie": "unclear",
+                       "component_fingerprints": [item["evaluator_fingerprint"] for item in component_identities]},
+            "components": components,
+        })
 
     def judge(
         self,
@@ -438,12 +431,17 @@ class JudgeEnsemble:
         context: str | None = None,
         trace_id: str = "",
     ) -> Judgment:
-        all_judgments = [
-            j.judge(query=query, response=response, context=context, trace_id=trace_id)
-            for j in self._judges
-        ]
-        # Aggregate per-dimension by majority
+        approved = self.evaluator_identity(context)
+        expected = approved["evaluator_config"]["component_fingerprints"]
         first_rubric = self._judges[0]._effective_rubric(context)
+        all_judgments = []
+        for judge, digest in zip(self.judges, expected, strict=True):
+            if judge.evaluator_identity(context)["evaluator_fingerprint"] != digest:
+                raise ValueError("ensemble component changed before execution")
+            result = judge.judge(query=query, response=response, context=context, trace_id=trace_id)
+            if result.evaluator_fingerprint != digest:
+                raise ValueError("ensemble component changed during execution")
+            all_judgments.append(result)
         aggregated: list[DimensionScore] = []
         for dim in first_rubric.dimensions:
             verdicts = [
@@ -466,13 +464,13 @@ class JudgeEnsemble:
                     name=dim.name,
                     verdict=chosen,
                     reasoning=" || ".join(reasonings),
-                    judge_model="+".join(j.model for j in self._judges),
+                    judge_model="+".join(approved["judge_models"]),
                 )
             )
         return Judgment(
             trace_id=trace_id,
             dimensions=aggregated,
-            **self.evaluator_identity(context),
+            **approved,
         )
 
 
