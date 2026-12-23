@@ -4095,12 +4095,18 @@ class SQLiteStorage:
         evaluator_fingerprint: str,
     ) -> bool:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT 1 FROM current_judgments WHERE trace_id=? "
-                "AND evaluator_fingerprint=? AND status=? LIMIT 1",
+            rows = self._conn.execute(
+                "SELECT * FROM current_judgments WHERE trace_id=? "
+                "AND evaluator_fingerprint=? AND status=?",
                 (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
-            ).fetchone()
-        return row is not None
+            )
+            for row in rows:
+                try:
+                    self._row_to_judgment(row)
+                except (ValueError, TypeError, KeyError):
+                    continue
+                return True
+        return False
 
     # -- Evaluator health -------------------------------------------------
 

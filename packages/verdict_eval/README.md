@@ -38,7 +38,10 @@ component means sensitive or oversized instructions cannot be reconstructed.
 The calculation above then checks the retained envelope only. The dashboard
 distinguishes an invalid row, a historical fingerprint with no definition and
 a historical row with no usable fingerprint. Existing judgments are never
-rewritten. Recalibrate and establish a new Monitor reference for a new
+rewritten. Invalid definitions supply error coverage rather than PASS/FAIL scores
+and cannot count as a completed evaluation. Saved scoped views and session
+exports withhold their opinions; captured-source freshness is reported separately.
+Recalibrate and establish a new Monitor reference for a new
 fingerprint. Do not combine rows across these versions.
 
 Native SDK adapters validate their bound client destination and disable redirects.

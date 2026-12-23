@@ -178,3 +178,83 @@ print('{{"status":"pass","executed":1}}')
         server.should_exit = True
         thread.join(5)
         listener.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_invalid_saved_review_does_not_show_completion_banner(width, lab, tmp_path):
+    import sqlite3
+
+    from verdict.dashboard.evaluator_lab import _IdentityOnlyProvider
+    from verdict.dashboard.scoped_evaluation import execute_scoped
+    from verdict.storage import SQLiteStorage
+    from verdict_eval.providers import CompletionResponse
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    _, url, _, _ = lab
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(create_app(storage=url, tenant_id="local"),
+                                          log_level="error", ws="none"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as session:
+            options = {} if Path(session.chromium.executable_path).exists() else {"channel": "chrome"}
+            browser = session.chromium.launch(**options)
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.set_default_timeout(7500)
+            page.goto(origin + "/dashboard#tab=explore&section=runs&run=run")
+            page.get_by_text("Technical coverage and further evaluation", exact=True).click()
+            page.get_by_role("button", name="Evaluate this run…", exact=True).click()
+            reopen = page.get_by_role("button", name="Preview bounded evidence or reopen saved review", exact=True)
+            with page.expect_response("**/api/scoped/preview") as pending:
+                reopen.click()
+            preview_response = pending.value
+            assert preview_response.status == 200
+            preview = preview_response.json()
+            config = preview_response.request.post_data_json
+            assert preview["plannedCalls"] == 1
+
+            class OfflineProvider(_IdentityOnlyProvider):
+                calls = 0
+
+                def complete(self, _request):
+                    self.calls += 1
+                    return CompletionResponse(text=json.dumps({
+                        dimension["name"]: {"verdict": "PASS", "reasoning": "Synthetic boundary response."}
+                        for dimension in config["rubric"]["dimensions"]
+                    }), input_tokens=1, output_tokens=1)
+
+            provider = OfflineProvider(config["provider"])
+            storage = SQLiteStorage(str(tmp_path / "state.db"))
+            try:
+                result = execute_scoped(storage, storage_url=url, tenant="local",
+                                        config={**config, "planFingerprint": preview["planFingerprint"],
+                                                "maxEstimatedUsd": 1},
+                                        confirm_external_egress=True, provider=provider)
+            finally:
+                storage.close()
+            assert result["status"] == "completed"
+            with sqlite3.connect(tmp_path / "state.db") as connection:
+                payload = json.loads(connection.execute(
+                    "SELECT payload_json FROM product_control_documents WHERE document_id=?",
+                    (result["resultId"],),
+                ).fetchone()[0])
+                payload["model"] = "changed-after-execution"
+                connection.execute("UPDATE product_control_documents SET payload_json=? WHERE document_id=?",
+                                   (json.dumps(payload), result["resultId"]))
+            with page.expect_response("**/api/scoped/preview") as pending:
+                reopen.click()
+            assert pending.value.json()["savedResult"]["definitionStatus"] == "invalid"
+            playwright.expect(page.get_by_text("Invalid evaluator identity.", exact=False)).to_be_visible()
+            playwright.expect(page.get_by_text("Evaluation error ·", exact=False)).to_be_visible()
+            assert not page.get_by_text("Saved review for this exact evidence and check.", exact=False).count()
+            assert not page.get_by_role("button", name="Run evaluation", exact=True).count()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert provider.calls == 1
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(5)
+        listener.close()

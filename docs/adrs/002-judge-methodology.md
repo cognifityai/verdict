@@ -41,7 +41,7 @@ and a SHA-256 fingerprint over a versioned definition. Version 2 binds the
 effective rubric, prompt and evidence templates, output contract and destination
 digest. A sensitive or oversized definition retains a bound digest and signals
 that the original instructions cannot be reconstructed. Old fingerprints
-remain unchanged and do not establish the destination.
+remain unchanged; records without a destination binding cannot establish endpoint equivalence.
 Pipeline reuse, Monitor policies, dashboard summaries, and sampled judgments
 must describe one identity. Historical rows without complete fields stay
 labeled incomplete and are not combined with complete identities. The latest

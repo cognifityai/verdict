@@ -71,6 +71,8 @@ def identity(payload: dict) -> dict:
 def validate_identity(row: dict) -> str:
     """Reject a mutated definition, digest, or duplicated selection field."""
     config = row["evaluator_config"]
+    if not isinstance(config, dict):
+        raise ValueError("invalid evaluator configuration")
     digest = row.get("evaluator_fingerprint")
     definition = config.get("definition")
     if config.get("identity_schema") != SCHEMA:

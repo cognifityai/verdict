@@ -289,13 +289,13 @@ def _identity_fields(row):
         "models": models if isinstance(models, list) else [],
         "rubricName": _row_value(row, "rubric_name", "default") or "default",
         "rubricVersion": _row_value(row, "rubric_version", "1") or "1",
-        "config": config if isinstance(config, dict) else {},
+        "config": config,
         "expectedDimensions": (
             expected_dimensions if isinstance(expected_dimensions, list) else []
         ),
         "fingerprint": fingerprint,
     }
-    if "identity_schema" in canonical["config"]:
+    if isinstance(config, dict) and "identity_schema" in config:
         canonical["rubricName"] = _row_value(row, "rubric_name")
         canonical["rubricVersion"] = _row_value(row, "rubric_version")
     return canonical
@@ -328,8 +328,8 @@ def _identity_view(canonical):
     model_label = "+".join(str(model) for model in canonical["models"]) or "unknown judge"
     rubric_label = f"{canonical['rubricName']} v{canonical['rubricVersion']}"
     identity_suffix = (
-        f" · fp {fingerprint[:8]}"
-        if complete
+        " · invalid evaluator definition" if retention == "invalid"
+        else f" · fp {fingerprint[:8]}" if complete
         else " · historical identity incomplete"
     )
     return {
@@ -869,12 +869,16 @@ def build_agent_session_bundle(
                     payload.get("sourceKind") == source_kind
                 ):
                     continue
+                from verdict.dashboard.scoped_evaluation import _result_view
+
+                viewed = _result_view(payload)
                 evaluations.append({"resultId": row["document_id"],
-                                    "scope": payload.get("scope"), "runId": payload.get("runId"),
-                                    "status": row["state"],
-                                    "evidenceFingerprint": payload.get("evidenceFingerprint"),
-                                    "evaluatorFingerprint": payload.get("evaluatorFingerprint"),
-                                    "dimensions": payload.get("dimensions", [])})
+                                    "scope": viewed.get("scope"), "runId": viewed.get("runId"),
+                                    "status": viewed.get("status") or row["state"],
+                                    "definitionStatus": viewed["definitionStatus"],
+                                    "evidenceFingerprint": viewed.get("evidenceFingerprint"),
+                                    "evaluatorFingerprint": viewed.get("evaluatorFingerprint"),
+                                    "dimensions": viewed.get("dimensions", [])})
                 if len(evaluations) >= 20:
                     break
         return {
@@ -1646,14 +1650,16 @@ def build_agent_run_detail(
             )
             for trace_id in owned_links:
                 judgment = session.execute(
-                    f"SELECT judgment_id,evaluator_fingerprint,status,{dimensions_column} AS dimensions "  # nosec B608 -- schema-selected identifier
+                    f"SELECT *,{dimensions_column} AS dimensions "  # nosec B608 -- schema-selected identifier
                     f"FROM {judgment_source} WHERE trace_id=? "
                     "ORDER BY created_at DESC,judgment_id DESC LIMIT 1",
                     (trace_id,),
                 ).fetchone()
                 if judgment is None:
                     continue
-                dimensions = judgment["dimensions"]
+                identity = evaluator_identity(judgment)
+                invalid = identity["definitionStatus"] == "invalid"
+                dimensions = [] if invalid else judgment["dimensions"]
                 if isinstance(dimensions, str):
                     try:
                         dimensions = json.loads(dimensions)
@@ -1672,7 +1678,8 @@ def build_agent_run_detail(
                 judgment_summaries[trace_id] = {
                     "judgmentId": judgment["judgment_id"],
                     "evaluatorFingerprint": judgment["evaluator_fingerprint"],
-                    "status": judgment["status"],
+                    "status": "error" if invalid else judgment["status"],
+                    "definitionStatus": identity["definitionStatus"],
                     "dimensions": safe_dimensions,
                 }
         detail = {
@@ -3905,6 +3912,10 @@ def _build(
             validated[key] = _identity_view(fields)
         identity = validated[key]
         identity_by_id.setdefault(identity["id"], identity)
+        if identity["definitionStatus"] == "invalid":
+            # Retain the failure in coverage, never its unverified labels.
+            row = {key: row[key] for key in row.keys()}
+            row["status"] = "error"
         identity_rows.append((identity, row))
     all_available_identities = sorted(
         identity_by_id.values(), key=lambda identity: (identity["label"], identity["id"])
@@ -3950,7 +3961,8 @@ def _build(
     evaluator_health = []
     selected_identity = identity_by_id.get(selected_id)
     selected_fingerprint = (
-        selected_identity.get("fingerprint") if selected_identity else None
+        selected_identity.get("fingerprint")
+        if selected_identity and selected_identity["definitionStatus"] != "invalid" else None
     )
     has_health_table = _table_exists(cur, "evaluator_health")
     if selected_fingerprint and has_health_table:

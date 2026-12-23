@@ -152,3 +152,32 @@ def test_definition_does_not_relax_native_endpoint_validation(endpoint, monkeypa
     monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
     with pytest.raises(ValueError, match="without credentials, query or fragment"):
         OpenAIAdapter(api_key="synthetic")
+
+
+def test_memory_completion_cache_does_not_trust_corrupt_definition():
+    storage = InMemoryStorage()
+    storage.insert_trace(Trace(trace_id="memory-definition"))
+    result = Judge(FakeProvider(ANSWER), "offline", RUBRIC).judge(
+        query="q", response="r", trace_id="memory-definition")
+    insert_current_judgment(storage, result)
+    assert storage.has_completed_judgment(result.trace_id, result.evaluator_fingerprint)
+    storage._judgments[result.judgment_id].evaluator_config["definition"]["system_prompt"] += " Changed."
+    assert not storage.has_completed_judgment(result.trace_id, result.evaluator_fingerprint)
+    storage.close()
+
+
+def test_buffered_definition_validation_precedes_queue_acknowledgement(tmp_path):
+    from verdict.storage.buffered import BufferedStorage
+
+    storage = BufferedStorage(SQLiteStorage(str(tmp_path / "buffered-definition.db")))
+    try:
+        storage.insert_trace(Trace(trace_id="buffered-definition"))
+        result = Judge(FakeProvider(ANSWER), "offline", RUBRIC).judge(
+            query="q", response="r", trace_id="buffered-definition")
+        result.evaluator_config["definition"]["system_prompt"] += " Changed."
+        with pytest.raises(ValueError, match="definition or fingerprint"):
+            storage.insert_judgment(result)
+        storage.flush()
+        assert storage.list_judgments_for_trace(result.trace_id) == []
+    finally:
+        storage.close()

@@ -104,7 +104,7 @@ minimum because of UNCLEAR, missing, or error results is reported as coverage
 and left out of that look's test family. When unseen or unassigned groups
 exceed the configured share of the current cohort (default 20%), the result is
 `reference_stale` rather than a test. New trace and turn fingerprints bind the effective SDK
-destination. Old fingerprints cannot establish endpoint equivalence.
+destination. Records without a destination binding cannot establish endpoint equivalence.
 A changed identity needs its own calibration and reference cohort. Fixed-window `DriftRun` and
 `DriftSignal` records created by older releases remain readable through the
 Python storage API. They are excluded from the dashboard, and

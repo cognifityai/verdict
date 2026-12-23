@@ -724,7 +724,10 @@ def _result_view(payload: dict) -> dict:
     result = dict(payload)
     result["definitionStatus"] = _definition_status(result)
     if result["definitionStatus"] == "invalid":
-        result.pop("evaluatorDefinition", None)
+        result.update(status="error", error="invalid_evaluator_identity", errorDetail=None, dimensions=[])
+        for field in ("evaluatorDefinition", "turnAssessments", "historicalFindings",
+                      "holisticAssessments", "citationValidation"):
+            result.pop(field, None)
     if "criteria" in result:
         result["criterionDescriptions"] = {item["name"]: item["description"] for item in result["criteria"]}
     if "auditPolicies" in result:

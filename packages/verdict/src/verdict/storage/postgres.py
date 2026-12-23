@@ -3996,7 +3996,8 @@ class PostgresStorage:
             dimensions=dims,
             evaluator_provider=row[8] or "",
             evaluator_config=(
-                row[9] if isinstance(row[9], dict) else (json.loads(row[9]) if row[9] else {})
+                json.loads(row[9]) if isinstance(row[9], str)
+                else (row[9] if row[9] is not None else {})
             ),
             evaluator_fingerprint=row[10] or "",
             expected_dimensions=(
@@ -4087,14 +4088,18 @@ class PostgresStorage:
         trace_id: str,
         evaluator_fingerprint: str,
     ) -> bool:
-        return (
-            self._fetchone(
-                "SELECT 1 FROM current_judgments WHERE trace_id=%s "
-                "AND evaluator_fingerprint=%s AND status=%s LIMIT 1",
-                (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
-            )
-            is not None
+        rows = self._fetchall(
+            f"SELECT {self._JUDGMENT_COLUMNS} FROM current_judgments j WHERE j.trace_id=%s "
+            "AND j.evaluator_fingerprint=%s AND j.status=%s",
+            (trace_id, evaluator_fingerprint, JudgmentStatus.COMPLETED.value),
         )
+        for row in rows:
+            try:
+                self._row_to_judgment(row)
+            except (ValueError, TypeError, KeyError):
+                continue
+            return True
+        return False
 
     # -- Evaluator health ------------------------------------------------
 
