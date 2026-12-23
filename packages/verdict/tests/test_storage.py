@@ -1561,6 +1561,8 @@ def test_postgres_trace_columns_include_stable_parent_span_link():
 
 
 def test_postgres_judgment_query_uses_fixed_columns_and_maps_them_in_order():
+    import json
+
     from verdict.storage import postgres as pg
 
     storage = object.__new__(pg.PostgresStorage)
