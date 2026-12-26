@@ -4962,8 +4962,8 @@ def test_competing_local_rescans_keep_latest_checkpoint_and_window(
         release_old = Event()
         parse = local_agents._parse_codex
 
-        def pause_old(source, *, home):
-            result = parse(source, home=home)
+        def pause_old(source, **kwargs):
+            result = parse(source, **kwargs)
             if current_thread().name.startswith("older-import"):
                 parsed_old.set()
                 assert release_old.wait(5), "newer import did not finish"
@@ -6957,7 +6957,7 @@ def test_scan_attempt_never_persists_unrecognized_exception_text(
     _write_jsonl(root / "session.jsonl", _codex_records())
     secret = "PRIVATE_EXCEPTION_BODY_CANARY"
 
-    def reject(_path, *, home=None):
+    def reject(_path, **_kwargs):
         raise ValueError(secret)
 
     monkeypatch.setattr(local_agents, "_parse_codex", reject)

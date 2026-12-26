@@ -122,17 +122,19 @@ Imported text and nonidentity metadata normalize invalid surrogate units and
 NUL before byte limits and storage. Session identifiers must be valid UTF-8;
 files with invalid source identities are reported as skipped rather than
 joining distinct sessions under a replacement identifier.
-During setup, **Cancel capture** requests a stop after the current file. The
+During setup, **Cancel capture** requests a stop. Verdict checks for cancellation
+between files and during Codex decoding. An interrupted file is not committed. The
 job then reports `cancelled`, shows committed progress, and refreshes Home;
 already committed files remain available. Preview the roots and approve a
 rescan to continue. A file already claimed when cancellation arrives is tracked
 as a cancelled attempt, separately from a source failure. No next-file attempt
 is created when a stop is requested between files. Cancellation is available while files are importing, not
 during the later analysis step.
-A local history file with more than 128 MiB of decoded records is parsed only
-through a bounded prefix. Verdict hashes the whole physical file for revision checks, stores
-the observed prefix, and reports `bounded_source_prefix` as partial source
-coverage. Physical files above 1 GiB, including archives, are skipped as
+Verdict streams up to 2 GiB of decoded Codex JSONL per file and reads up to
+128 MiB of Claude Code JSONL. When a decoded limit is reached, Verdict hashes
+the whole physical file, retains complete records from the prefix and reports
+`bounded_source_prefix`. The physical limits are 2 GiB for Codex (including
+archives) and 1 GiB for Claude Code. Larger files are skipped as
 `history_file_too_large`, with
 any earlier accepted evidence retained. Investigation shows a separate sample
 of up to 50 newest source records when available. It may overlap the canonical
@@ -148,9 +150,20 @@ characters do not cause an otherwise valid history file to be skipped.
 Compressed histories expanding beyond 512 MiB cannot provide this
 sample. A file with no usable record in the prefix, or a
 record exceeding the line bound, can still be skipped with an explicit reason.
-Parsing rejects a file after 100,000 projected events, including multiple
-events from one Claude history row, with `history_event_limit`. An earlier
-accepted revision remains stored.
+Each file allows up to 16 MiB per line, 500,000 Codex or 250,000 Claude Code
+records and 100,000 parsed events. One record can produce several events.
+Codex also has a 128 MiB budget for session, turn-start, context and tool-call
+rows plus extracted text, commands and result previews. Metadata-only capture
+skips text extraction where possible. Excess records, events or payload bytes
+produce `history_event_limit`. Earlier accepted evidence stays available.
+
+A rescan can extend a previously partial capture. If an older Claude Code
+import already stored replayed events, removing them may reassign existing
+event IDs. Verdict rejects incompatible rescans with
+`local_source_reprojection_required` or `local_source_conflict`. Import the
+original files into a separate fresh database to see corrected history.
+Keep the original database for existing evaluations and their evidence links.
+
 The setup capture job reports incomplete when files are skipped; its captured
 evidence remains available and the dashboard refreshes it. Each
 attempt keeps a bounded reason category such as `failed_malformed_jsonl` or

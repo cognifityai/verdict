@@ -28,6 +28,21 @@ archive expands beyond 512 MiB. A completed archive with an
 unfinished final JSONL record is skipped; active `.jsonl` files can retain
 complete records before an unfinished final line.
 
+Codex streams the records of each admitted source, including concatenated
+Zstandard frames. Parsing a full source can establish turn totals while
+the stored event timeline remains limited. See [capture limits](ONBOARDING.md).
+
+Claude Code can repeat messages when compacting a conversation. Verdict
+counts a matching source UUID, timestamp, session, request and unchanged
+message once, even when the parent changes. Distinct calls remain separate.
+For a single provider response, matching request and model identities,
+stable input and cache counts, ordered timestamps and nondecreasing output
+can establish a final output count at a terminal stop. A duplicate terminal
+snapshot must agree. Conflicts leave usage unavailable. An open turn can
+show recorded components without a final total. A replayed stop cannot
+finish a later turn. Incompatible stored event identities require a clean
+import into a separate database.
+
 Run timelines, Insights link counts, and the V1 dependent-package read model expose a model-call Trace link only when the referenced Trace exists in the same tenant. Historical tenantless Traces remain visible to the local tenant. A missing or foreign Trace link remains in stored evidence for repair but is shown as unlinked; it cannot pull in that Trace's Judgment.
 
 ## Synthetic local demo
@@ -262,8 +277,8 @@ outcome. The token badge likewise labels its known prefix sum partial.
 Insights excludes partial histories from whole-run outcome counts while
 retaining observed prefix activity and event-backed findings with a
 historical-prefix label. An incomplete final JSONL line or a file captured
-only through the 128 MiB prefix (for files at most 1 GiB) makes the
-unobserved tail's time range
+only through its decoded prefix (2 GiB for Codex, 128 MiB for Claude Code)
+makes the unobserved tail's time range
 uncertain for day totals; an earlier complete turn remains eligible for a
 policy format check, while the affected final turn waits for a complete rescan.
 The event capture-limit marker belongs to the first Turn with an omitted

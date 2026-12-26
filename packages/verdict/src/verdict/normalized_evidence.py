@@ -345,12 +345,24 @@ def _advance_evidence_state(
     raise ValueError("turn evidence state cannot be replaced")
 
 
+CLAUDE_TERMINAL_STOPS = ("end_turn", "tool_use", "max_tokens", "stop_sequence")
+
+
+def _final_output(previous: object, incoming: object, previous_stop: object, stop: object) -> bool:
+    """Only a terminal observation can advance a provisional local output count."""
+    return (
+        previous_stop in ("", None) and stop in CLAUDE_TERMINAL_STOPS
+        and type(previous) is int and type(incoming) is int and 0 <= previous < incoming
+    )
+
+
 def merge_capture_trace(
     current: Trace | None,
     incoming: Trace,
     *,
     legacy_preview: tuple[str | None, str | None] | None = None,
     clear_local_request: bool = False,
+    local_source: str | None = None,
 ) -> Trace:
     """Preserve recorded request facts and only add compatible completion facts."""
     if current is None:
@@ -386,6 +398,12 @@ def merge_capture_trace(
             raw_messages=_local_agent_messages(None, current.response_redacted),
         )
     local_agent_trace = _is_verdict_local_agent_trace(current)
+    if (local_source == "claude-code" and local_agent_trace
+            and not current.error and not incoming.error
+            and current.input_tokens == incoming.input_tokens
+            and _final_output(current.output_tokens, incoming.output_tokens,
+                              current.finish_reason, incoming.finish_reason)):
+        current = replace(current, output_tokens=incoming.output_tokens)
     prompt = (
         _extend_text(
             current.prompt_redacted,
@@ -666,7 +684,9 @@ def _reclassifies_provider_error(current: AgentEvent, incoming: AgentEvent) -> b
     )
 
 
-def merge_agent_event(current: AgentEvent | None, incoming: AgentEvent) -> AgentEvent:
+def merge_agent_event(
+    current: AgentEvent | None, incoming: AgentEvent, *, local_source: str | None = None,
+) -> AgentEvent:
     if current is None:
         return incoming
     capture_limit_marker = (
@@ -690,6 +710,13 @@ def merge_agent_event(current: AgentEvent | None, incoming: AgentEvent) -> Agent
     ) or (current.occurred_at != incoming.occurred_at and not capture_limit_marker):
         raise ValueError("agent event facts cannot be replaced")
     attributes = dict(current.attributes)
+    if (local_source == "claude-code" and current.provenance == "claude:assistant_message"
+            and current.event_type is AgentEventType.MODEL_CALL
+            and not attributes.get("error") and not incoming.attributes.get("error")
+            and attributes.get("input_tokens") == incoming.attributes.get("input_tokens")
+            and _final_output(attributes.get("output_tokens"), incoming.attributes.get("output_tokens"),
+                              attributes.get("finish_reason"), incoming.attributes.get("finish_reason"))):
+        attributes["output_tokens"] = incoming.attributes["output_tokens"]
     for name, value in incoming.attributes.items():
         if name not in attributes or attributes[name] is None or attributes[name] == "":
             attributes[name] = value

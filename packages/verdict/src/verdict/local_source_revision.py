@@ -383,8 +383,13 @@ def verify_retained_local_evidence(
                 )
             ):
                 raise ValueError("previously captured event content is absent")
-            merge_agent_event(old_event, new_event)
+            merge_agent_event(
+                old_event, new_event,
+                local_source=None if require_recorded_content else candidate.session.source_kind,
+            )
     except (KeyError, ValueError) as exc:
+        if candidate.session.source_kind == "claude-code" and not require_recorded_content:
+            raise ValueError("local_source_reprojection_required") from exc
         raise ValueError("local_source_conflict") from exc
 
 

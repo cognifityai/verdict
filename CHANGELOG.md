@@ -6,6 +6,14 @@ the product is refined.
 
 ## [Unreleased]
 
+### Fixed
+
+- Stream larger plain and compressed Codex histories with bounded record,
+  payload and event budgets. Cancellation can interrupt a large read.
+- Ignore verified Claude Code message replays and reconcile ordered output
+  snapshots across turns, events and linked traces. Preserve previously
+  linked evidence when a clean import is required.
+
 ## [0.1.0b10] - 2026-12-23
 
 ### Added

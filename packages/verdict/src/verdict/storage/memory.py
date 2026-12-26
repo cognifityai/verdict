@@ -439,7 +439,9 @@ class InMemoryStorage:
                 rewritten = verify_source_revision(
                     local_path, local_revision, prior,
                 )
-                if source_key in self._import_sources and (prior is None or rewritten):
+                if source_key in self._import_sources and (
+                    prior is None or rewritten or capture.session.source_kind == "claude-code"
+                ):
                     verify_retained_local_evidence(
                         self._agent_bundle(tenant_id, capture.run.run_id), capture,
                         require_recorded_content=rewritten,
@@ -485,10 +487,14 @@ class InMemoryStorage:
                     )
                     if current.cluster_id is not None or assigned:
                         raise ValueError("local_source_registry_conflict")
+            local_source = (
+                capture.session.source_kind if local_revision is not None else None
+            )
             prepared_traces = [
                 merge_capture_trace(
                     self._traces.get(trace.trace_id),
                     trace,
+                    local_source=local_source,
                     clear_local_request=trace.trace_id in automatic_trace_ids,
                     legacy_preview=(
                         text_compatibility.trace_previews.get(trace.trace_id)
@@ -504,8 +510,7 @@ class InMemoryStorage:
                 merge_agent_turn(
                     self._agent_turns.get((tenant_id, run.run_id, turn.turn_id)),
                     turn,
-                    replace_progress=(local_revision is not None
-                                      and capture.session.source_kind == "codex"),
+                    replace_progress=local_source == "codex",
                     legacy_preview=(
                         text_compatibility.turn_previews.get(turn.turn_id)
                         if text_compatibility is not None else None
@@ -516,7 +521,8 @@ class InMemoryStorage:
             ]
             events = [
                 merge_agent_event(
-                    self._agent_events.get((tenant_id, run.run_id, event.event_id)), event
+                    self._agent_events.get((tenant_id, run.run_id, event.event_id)), event,
+                    local_source=local_source,
                 )
                 for event in capture.events
             ]
@@ -535,6 +541,7 @@ class InMemoryStorage:
                 merged_recent.append((
                     replace(fact, event=merge_agent_event(
                         prior_fact[0].event if prior_fact is not None else None, fact.event,
+                        local_source=local_source,
                     )),
                     prior_fact[1] if prior_fact is not None else local_revision.full_sha256,
                 ))
