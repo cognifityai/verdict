@@ -106,7 +106,7 @@ export function SetupWizard({ configUrl, onComplete, onNavigate, onRefresh, agen
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-      setBusyLabel("Stopping capture after the current file…");
+      setBusyLabel("Stopping capture…");
     } catch (failure) {
       setError(setupFailureMessage(failure, serverOrigin));
       setCancelPending(false);

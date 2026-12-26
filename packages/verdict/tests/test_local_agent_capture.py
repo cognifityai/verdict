@@ -5,7 +5,7 @@ import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
@@ -2869,9 +2869,25 @@ def test_peak_input_does_not_mix_new_calls_with_retained_totals(tmp_path: Path, 
     }}
     with path.open("a") as handle:
         handle.write(json.dumps(new) + "\n")
-    [rescanned] = _input_detail(tmp_path)
-    assert rescanned["tokenUsage"]["totalTokens"] == 39
-    assert "peakInputContextTokens" not in rescanned["tokenUsage"]
+    database = str(tmp_path / "capture.db")
+    with closing(SQLiteStorage(database)) as storage:
+        rejected = capture_local_agents(storage, tenant_id="local", claude_root=tmp_path)
+        assert rejected.skip_reasons == {"local_source_conflict": 1}
+        [bundle] = storage.list_agent_run_bundles("local")
+    [rescanned] = build_agent_run_detail(
+        database, tenant="local", run_id=bundle.run.run_id,
+    )["turns"]
+    assert rescanned["tokenUsage"] == original["tokenUsage"]
+
+    # Completing the new response makes the whole snapshot usable again.
+    final = {**new, "uuid": "next-output", "message": {
+        **new["message"], "usage": {"output_tokens": 2},
+    }}
+    with path.open("a") as handle:
+        handle.write(json.dumps(final) + "\n")
+    [completed] = _input_detail(tmp_path)
+    assert completed["tokenUsage"]["totalTokens"] == 39 + additional["input_tokens"] + 4
+    assert completed["tokenUsage"]["peakInputContextTokens"] == max(36, additional["input_tokens"] + 2)
 
 
 @pytest.mark.parametrize("field", ["peak_input_context_tokens", "local_peak_input_tokens"])
@@ -2959,14 +2975,17 @@ def test_claude_peak_call_input_context_reaches_the_turn_on_any_event_page(
                 **records[-1], "uuid": "assistant-2-conflict",
                 "message": {**records[-1]["message"], "usage": {"cache_creation_input_tokens": 99}},
             }) + "\n")
-        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        # The contradictory call cannot advance the checkpoint while retaining
+        # old usage. The previously verified snapshot remains intact.
+        rejected = capture_local_agents(storage, tenant_id="local", claude_root=root)
+        assert rejected.skip_reasons == {"local_source_conflict": 1}
         with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
             changed = client.get(route)
             assert changed.status_code == 200
             [updated] = changed.json()["turns"]
             assert updated["turnId"] == turn["turnId"]
             assert updated["tokenUsage"]["totalTokens"] == 395
-            assert "peakInputContextTokens" not in updated["tokenUsage"]
+            assert updated["tokenUsage"]["peakInputContextTokens"] == 54
 
 
 @pytest.mark.parametrize(("input_usage", "expected"), [
@@ -4962,8 +4981,8 @@ def test_competing_local_rescans_keep_latest_checkpoint_and_window(
         release_old = Event()
         parse = local_agents._parse_codex
 
-        def pause_old(source, *, home):
-            result = parse(source, home=home)
+        def pause_old(source, **kwargs):
+            result = parse(source, **kwargs)
             if current_thread().name.startswith("older-import"):
                 parsed_old.set()
                 assert release_old.wait(5), "newer import did not finish"
@@ -6957,7 +6976,7 @@ def test_scan_attempt_never_persists_unrecognized_exception_text(
     _write_jsonl(root / "session.jsonl", _codex_records())
     secret = "PRIVATE_EXCEPTION_BODY_CANARY"
 
-    def reject(_path, *, home=None):
+    def reject(_path, **_kwargs):
         raise ValueError(secret)
 
     monkeypatch.setattr(local_agents, "_parse_codex", reject)

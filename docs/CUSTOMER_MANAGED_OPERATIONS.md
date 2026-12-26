@@ -176,16 +176,18 @@ TLS termination at a trusted ingress; see
    Discovery is limited to 100,000 files per root; a limit error
    fails the cycle before import. Each file retains its own parse and
    projection limits. A rescan reads the source files again to detect changes.
-   Setup's **Cancel capture** stops after the current file, preserves earlier
+   Setup's **Cancel capture** checks between files and during Codex decoding,
+   discards an interrupted file, preserves earlier
    committed files, and reports a terminal `cancelled` job. Preview and rescan
    to continue. Cancellation is unavailable after analysis starts. The
    `/api/setup/capture/attempts` response counts cancelled file attempts
    separately from source failures.
-   A local history file with more than 128 MiB of decoded records is parsed
-   only through a bounded prefix. Verdict hashes the whole physical file for
-   revision checks and reports `bounded_source_prefix` as partial source
-   coverage. Files above 1 GiB of physical bytes, including archives, are
-   skipped as `history_file_too_large`; earlier committed evidence is retained.
+   Codex streams up to 2 GiB decoded per file. Claude Code reads up to 128 MiB
+   decoded. A longer decoded history retains a verified prefix and reports
+   `bounded_source_prefix`. Files over 2 GiB on disk for Codex (including
+   archives) or 1 GiB for Claude Code report `history_file_too_large`.
+   See [local capture limits and reimport guidance](ONBOARDING.md) for the
+   record and payload budgets and handling incompatible historical evidence.
    A separate redacted preview of up to 50 newest source records may be shown
    for inspection. It may overlap the canonical prefix and adds nothing to
    totals, monitoring, or evaluation. The

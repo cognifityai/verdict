@@ -61,7 +61,6 @@ from verdict.evidence import (
 from verdict.local_recent_facts import (
     LocalFullProjection,
     LocalRecentFact,
-    reject_lost_model_usage,
     require_all_retained_facts,
     tail_turn_json,
     trace_evidence_fingerprint,
@@ -76,6 +75,7 @@ from verdict.local_source_revision import (
     same_turn_usage,
     snapshot_input_peak,
     validate_recent_window_json,
+    verified_merge_source,
     verify_retained_local_evidence,
     verify_source_revision,
 )
@@ -1286,7 +1286,7 @@ class SQLiteStorage:
         bundle: AgentRunBundle | AgentCaptureBatch,
         text_compatibility: _LegacyLocalTextUpgrade | None = None,
         *,
-        replace_progress: bool = False,
+        local_source: str | None = None,
         input_peaks: dict[str, int] | None = None,
         automatic_turn_ids: frozenset[str] = frozenset(),
     ) -> None:
@@ -1321,7 +1321,7 @@ class SQLiteStorage:
                 merge_agent_turn(
                     current_turns.get(turn.turn_id),
                     turn,
-                    replace_progress=replace_progress,
+                    replace_progress=local_source == "codex",
                     clear_local_request=turn.turn_id in automatic_turn_ids,
                     legacy_preview=(
                         text_compatibility.turn_previews.get(turn.turn_id)
@@ -1340,7 +1340,8 @@ class SQLiteStorage:
             ).fetchall()
             current_events = {row["event_id"]: agent_event_from_row(dict(row)) for row in rows}
             events = [
-                merge_agent_event(current_events.get(event.event_id), event) for event in events
+                merge_agent_event(current_events.get(event.event_id), event, local_source=local_source)
+                for event in events
             ]
         now = _iso(datetime.now(timezone.utc))
         self._conn.execute(
@@ -1878,6 +1879,7 @@ class SQLiteStorage:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                local_source = None
                 if local_revision is not None:
                     if local_path is None or not isinstance(capture, AgentRunBundle):
                         raise ValueError("local source path is required")
@@ -1896,13 +1898,19 @@ class SQLiteStorage:
                         {row["event_id"] for row in retained},
                         recent_facts, historical_facts,
                     )
-                    if source_row is not None and (prior is None or rewritten):
+                    local_source = verified_merge_source(
+                        capture.session.source_kind, local_revision, prior,
+                        rewritten=rewritten, existing=source_row is not None,
+                    )
+                    if source_row is not None and (
+                        prior is None or rewritten or capture.session.source_kind == "claude-code"
+                    ):
                         previous = self._read_normalized_bundles(
                             capture.run.tenant_id, (capture.run.run_id,),
                         )
                         verify_retained_local_evidence(
                             previous[0] if previous else None, capture,
-                            require_recorded_content=rewritten,
+                            require_recorded_content=rewritten, local_source=local_source,
                             legacy_turn_previews=(
                                 text_compatibility.turn_previews
                                 if text_compatibility is not None else None
@@ -1966,6 +1974,7 @@ class SQLiteStorage:
                     prepared = merge_capture_trace(
                         current,
                         trace,
+                        local_source=local_source,
                         clear_local_request=trace.trace_id in automatic_trace_ids,
                         legacy_preview=(
                             text_compatibility.trace_previews.get(trace.trace_id)
@@ -2017,8 +2026,7 @@ class SQLiteStorage:
                 self._write_normalized_bundle(
                     capture, text_compatibility,
                     input_peaks=input_peaks if local_revision is not None else None,
-                    replace_progress=(local_revision is not None
-                                      and capture.session.source_kind == "codex"),
+                    local_source=local_source,
                     automatic_turn_ids=frozenset(automatic_turn_ids),
                 )
                 if local_revision is not None:
@@ -2050,8 +2058,7 @@ class SQLiteStorage:
                             agent_event_from_row(dict(prior_fact)) if prior_fact is not None
                             else None
                         )
-                        reject_lost_model_usage(old_event, fact.event)
-                        event = merge_agent_event(old_event, fact.event)
+                        event = merge_agent_event(old_event, fact.event, local_source=local_source)
                         first_seen = (
                             prior_fact["first_seen_revision"] if prior_fact is not None
                             else local_revision.full_sha256

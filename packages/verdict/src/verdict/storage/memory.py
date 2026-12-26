@@ -56,7 +56,6 @@ from verdict.evidence import (
 from verdict.local_recent_facts import (
     LocalFullProjection,
     LocalRecentFact,
-    reject_lost_model_usage,
     require_all_retained_facts,
     trace_evidence_fingerprint,
     validate_full_projection,
@@ -65,11 +64,13 @@ from verdict.local_recent_facts import (
 )
 from verdict.local_source_revision import (
     LocalSourceRevision,
+    _revision_fields,
     local_scope_partial,
     same_recent_window,
     same_turn_usage,
     snapshot_input_peak,
     validate_recent_window_json,
+    verified_merge_source,
     verify_retained_local_evidence,
     verify_source_revision,
 )
@@ -427,6 +428,7 @@ class InMemoryStorage:
             tenant_id = capture.run.tenant_id
             source_key = (tenant_id, capture.session.source_session_id)
             old_synthetic: set[tuple[str, str, str]] = set()
+            local_source = None
             if local_revision is not None:
                 require_all_retained_facts(
                     {event_id for scope, run, event_id in self._local_recent_facts
@@ -439,10 +441,16 @@ class InMemoryStorage:
                 rewritten = verify_source_revision(
                     local_path, local_revision, prior,
                 )
-                if source_key in self._import_sources and (prior is None or rewritten):
+                local_source = verified_merge_source(
+                    capture.session.source_kind, local_revision, prior,
+                    rewritten=rewritten, existing=source_key in self._import_sources,
+                )
+                if source_key in self._import_sources and (
+                    prior is None or rewritten or capture.session.source_kind == "claude-code"
+                ):
                     verify_retained_local_evidence(
                         self._agent_bundle(tenant_id, capture.run.run_id), capture,
-                        require_recorded_content=rewritten,
+                        require_recorded_content=rewritten, local_source=local_source,
                         legacy_turn_previews=(
                             text_compatibility.turn_previews
                             if text_compatibility is not None else None
@@ -489,6 +497,7 @@ class InMemoryStorage:
                 merge_capture_trace(
                     self._traces.get(trace.trace_id),
                     trace,
+                    local_source=local_source,
                     clear_local_request=trace.trace_id in automatic_trace_ids,
                     legacy_preview=(
                         text_compatibility.trace_previews.get(trace.trace_id)
@@ -504,8 +513,7 @@ class InMemoryStorage:
                 merge_agent_turn(
                     self._agent_turns.get((tenant_id, run.run_id, turn.turn_id)),
                     turn,
-                    replace_progress=(local_revision is not None
-                                      and capture.session.source_kind == "codex"),
+                    replace_progress=local_source == "codex",
                     legacy_preview=(
                         text_compatibility.turn_previews.get(turn.turn_id)
                         if text_compatibility is not None else None
@@ -516,7 +524,8 @@ class InMemoryStorage:
             ]
             events = [
                 merge_agent_event(
-                    self._agent_events.get((tenant_id, run.run_id, event.event_id)), event
+                    self._agent_events.get((tenant_id, run.run_id, event.event_id)), event,
+                    local_source=local_source,
                 )
                 for event in capture.events
             ]
@@ -529,12 +538,10 @@ class InMemoryStorage:
                     or prior_fact[0].turn_sequence != fact.turn_sequence
                 ):
                     raise ValueError("local recent fact source identity changed")
-                reject_lost_model_usage(
-                    prior_fact[0].event if prior_fact is not None else None, fact.event,
-                )
                 merged_recent.append((
                     replace(fact, event=merge_agent_event(
                         prior_fact[0].event if prior_fact is not None else None, fact.event,
+                        local_source=local_source,
                     )),
                     prior_fact[1] if prior_fact is not None else local_revision.full_sha256,
                 ))
@@ -627,7 +634,7 @@ class InMemoryStorage:
                 self._agent_events.pop(key, None)
             self._import_sources[source_key] = copy.deepcopy(source)
             if local_revision is not None:
-                self._local_source_revisions[source_key] = local_revision
+                self._local_source_revisions[source_key] = LocalSourceRevision(**_revision_fields(local_revision))
                 self._local_input_peaks[run_key] = {
                     turn.turn_id: peak
                     for turn, merged in zip(capture.turns, turns, strict=True)

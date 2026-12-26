@@ -67,15 +67,17 @@ rewritten. If both forms have the same path stem, the active `.jsonl` file is
 captured and its archive is ignored. When Codex archives a previously captured
 file, Verdict verifies that the archive starts with the same decoded history
 before updating that run.
-Verdict parses at most 128 MiB of decoded history per file and labels a longer
-history partial. Investigation can show up to 50 newest source records as a
+Verdict streams up to 2 GiB of decoded Codex records per file. Claude Code
+has a 128 MiB decoded limit. Longer decoded histories are marked partial.
+[Separate safety limits](docs/ONBOARDING.md) apply to records and retained data.
+Investigation can show up to 50 newest source records as a
 redacted inspection sample. Supported completed messages can show a bounded text
 preview. Record kinds and previews are sanitized before storage, and a
 complete final record can appear without a trailing newline. It may overlap
 the canonical prefix and adds
 nothing to token totals, issue counts, monitoring, or evaluation. With content capture disabled, the sample
-contains only recognized record kinds and timestamps. The 1 GiB
-file limit applies to physical bytes, including compressed archives. Larger
+contains only recognized record kinds and timestamps. The physical file limit
+is 2 GiB for Codex (including archives) and 1 GiB for Claude Code. Larger
 files are skipped with an explicit reason.
 Records between the prefix and newest sample remain unobserved. The newest
 sample is unavailable when a compressed history expands beyond 512 MiB; its
@@ -83,7 +85,8 @@ remaining tail is not validated.
 A finalized archive whose observed JSONL ends with an unfinished record is
 skipped; an active `.jsonl` file can retain earlier complete records while it
 is still being written.
-Use **Cancel capture** to stop after the current file; already imported files
+Use **Cancel capture** to request a stop. A large Codex read can stop partway
+through the file without committing it. Previously imported files
 remain available, and previewing the roots again allows a safe rescan.
 Verdict reads those files without replaying agent commands. After capture,
 **Home** shows recorded usage and any issues; **Investigation → Agent Runs & Tools** opens

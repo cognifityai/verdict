@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
 
-from verdict.evidence import AgentEvent, AgentEventType, AgentRunBundle, AgentTurn
+from verdict.evidence import AgentEvent, AgentRunBundle, AgentTurn
 from verdict.local_source_revision import LocalSourceRevision
 from verdict.schema import Trace
 
@@ -127,16 +127,6 @@ def require_all_retained_facts(
     selected_ids = {fact.event.event_id for fact in selected}
     historical_ids = {fact.event.event_id for fact in historical}
     if retained_ids - selected_ids != historical_ids:
-        raise ValueError("local_source_conflict")
-
-
-def reject_lost_model_usage(previous: AgentEvent | None, incoming: AgentEvent) -> None:
-    """An invalid appended Claude usage row cannot leave an old current claim."""
-    if previous is None or incoming.event_type is not AgentEventType.MODEL_CALL:
-        return
-    if any(previous.attributes.get(key) is not None
-           and incoming.attributes.get(key) is None
-           for key in ("input_tokens", "output_tokens")):
         raise ValueError("local_source_conflict")
 
 

@@ -15,9 +15,11 @@ import json
 import re
 from collections import Counter, deque
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +40,13 @@ from verdict.evidence import (
     stable_evidence_id,
 )
 from verdict.local_recent_facts import LocalFullProjection, LocalRecentFact, tail_turn_json
-from verdict.local_source_revision import _MAX_ZSTD_WINDOW_BYTES, LocalSourceRevision
-from verdict.normalized_evidence import _LegacyLocalTextUpgrade
+from verdict.local_source_revision import (
+    _MAX_ZSTD_WINDOW_BYTES,
+    LocalSourceRevision,
+    _ReplayRevision,
+    _revision_fields,
+)
+from verdict.normalized_evidence import CLAUDE_TERMINAL_STOPS, _LegacyLocalTextUpgrade
 from verdict.redaction import _safe_unicode, redact_structure
 from verdict.schema import Operation, Trace
 from verdict.storage.base import Storage
@@ -64,8 +71,12 @@ _MAX_PARSED_EVENTS = 100_000
 _MAX_STORED_EVENTS = 1_500
 _MAX_RECENT_EVENTS = 50
 _MAX_LINE_BYTES = 16 * 1024 * 1024
-_MAX_LOCAL_FILE_BYTES = 128 * 1024 * 1024
-_MAX_LOCAL_VERIFY_BYTES = 1024 * 1024 * 1024
+_MAX_LOCAL_FILE_BYTES = 2 * 1024**3
+_MAX_LOCAL_VERIFY_BYTES = 2 * 1024**3
+_MAX_CODEX_RECORDS = 500_000
+_MAX_CODEX_PAYLOAD_BYTES = 128 * 1024**2
+_MAX_CLAUDE_FILE_BYTES = 128 * 1024**2
+_MAX_CLAUDE_VERIFY_BYTES = 1024**3
 _LATEST_SOURCE_BYTES = 64 * 1024
 _LATEST_DECODED_BYTES = 512 * 1024 * 1024
 _MAX_FULL_RAW_BYTES = 32 * 1024 * 1024
@@ -84,6 +95,14 @@ _LOCAL_FAILURE_REASONS = frozenset({
     "local_source_registry_conflict",
     "local_source_reprojection_required",
 })
+
+
+def _physical_limit(claude: bool) -> int:
+    return min(_MAX_CLAUDE_VERIFY_BYTES, _MAX_LOCAL_VERIFY_BYTES) if claude else _MAX_LOCAL_VERIFY_BYTES
+
+
+def _decoded_limit(claude: bool) -> int:
+    return min(_MAX_CLAUDE_FILE_BYTES, _MAX_LOCAL_FILE_BYTES) if claude else _MAX_LOCAL_FILE_BYTES
 
 
 def _local_failure_reason(exc: OSError | ValueError) -> str:
@@ -202,7 +221,6 @@ class _RawTurn:
     ] = field(default_factory=list)
     codex_latest_boundary: dict[str, int] | None = None
     claude_usage_by_response_id: dict[str, dict[str, int]] = field(default_factory=dict)
-    claude_invalid_response_ids: set[str] = field(default_factory=set)
     events: list[_RawEvent] = field(default_factory=list)
     event_budget: _EventBudget = field(default_factory=_EventBudget)
 
@@ -529,37 +547,105 @@ def _codex_model_usage(
     return usage
 
 
-def _record_claude_usage(
-    turn: _RawTurn,
-    response_id: str,
-    value: object,
+_CLAUDE_USAGE_FIELDS = {
+    "input_tokens": "input_tokens",
+    "cache_read_input_tokens": "cached_input_tokens",
+    "cache_creation_input_tokens": "cache_write_input_tokens",
+    "output_tokens": "output_tokens",
+}
+
+
+_ClaudeFragment = tuple[dict[str, object], dict[str, object]]
+
+
+def _claude_response_usage(
+    turn: _RawTurn, rows: list[_ClaudeFragment], *, trusted_owner: bool,
 ) -> dict[str, int] | None:
-    if response_id in turn.claude_invalid_response_ids:
+    """Merge complementary fields, or prove ordered output growth to a terminal snapshot."""
+    result: dict[str, int] = {}
+    snapshots = []
+    for _, message in rows:
+        usage, invalid = _token_usage(message.get("usage"), aliases=_CLAUDE_USAGE_FIELDS)
+        if invalid or any(k != "output_tokens" and k in result and result[k] != v
+                          for k, v in usage.items()):
+            return None
+        snapshots.append(usage)
+        result.update(usage)
+    if len({u["output_tokens"] for u in snapshots if "output_tokens" in u}) <= 1:
+        return result
+
+    request = rows[0][0].get("requestId")
+    if not trusted_owner or not isinstance(request, str) or not request.strip():
         return None
-    usage, invalid = _token_usage(
-        value,
-        aliases={
-            "input_tokens": "input_tokens",
-            "cache_read_input_tokens": "cached_input_tokens",
-            "cache_creation_input_tokens": "cache_write_input_tokens",
-            "output_tokens": "output_tokens",
-        },
+    previous_at = turn.started_at
+    previous_count = 0
+    terminal = None
+    for (row, message), usage in zip(rows, snapshots, strict=True):
+        at = _time(row.get("timestamp"))
+        count = usage.get("output_tokens")
+        stop = message.get("stop_reason")
+        if (not _usable_claude_fragment(row, message, turn)
+                or _repeated(message, "stop_reason")
+                or row.get("requestId") != request
+                or at is None or at < previous_at
+                or usage.keys() != result.keys() or "input_tokens" not in usage
+                or count is None or count < previous_count
+                or (terminal is not None and (count != previous_count or stop != terminal))):
+            return None
+        previous_at, previous_count, terminal = at, count, stop
+    return result if terminal in CLAUDE_TERMINAL_STOPS else None
+
+
+def _claude_request_boundary(row: dict[str, object], message: dict[str, object]) -> bool:
+    content = message.get("content")
+    return (
+        row.get("type") == "user"
+        and row.get("sourceToolAssistantUUID") is None
+        and row.get("toolUseResult") is None
+        and not (isinstance(content, list) and any(
+            isinstance(item, dict) and item.get("type") == "tool_result" for item in content
+        ))
     )
-    if invalid:
-        turn.usage_invalid = True
-        turn.claude_invalid_response_ids.add(response_id)
+
+
+def _replay_identity(row: dict[str, object]) -> bytes | None:
+    """Compare typed, unredacted message facts, ignoring mutable display and parent metadata."""
+    fields = ("type", "timestamp", "sessionId", "agentId", "isSidechain", "requestId",
+              "isMeta", "isApiErrorMessage", "error", "apiErrorStatus", "sourceToolAssistantUUID",
+              "origin", "turnOrigin", "promptSource", "message")
+    evidence = {key: row[key] for key in fields if key in row}
+    pending: list[object] = [evidence]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _RepeatedKeys):
+            return None
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    if _repeated(row, "uuid", "toolUseResult", *fields):
         return None
-    current = turn.claude_usage_by_response_id.get(response_id)
-    if current is None:
-        turn.claude_usage_by_response_id[response_id] = usage
-    else:
-        for name, count in usage.items():
-            if name in current and current[name] != count:
-                turn.usage_invalid = True
-                turn.claude_invalid_response_ids.add(response_id)
-                return None
-            current[name] = count
-    return usage
+    message = row.get("message")
+    if not isinstance(message, dict):
+        return None
+    evidence["requestBoundary"] = _claude_request_boundary(row, message)
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).digest()
+
+
+def _claude_records_once(records: _HistoryRows):
+    """Compaction can reparent an old message without creating a new observation."""
+    seen = set()
+    for row in records:
+        uuid = _provider_response_id(row.get("uuid"))
+        if (uuid and uuid.strip() and row.get("type") in ("user", "assistant")
+                and _time(row.get("timestamp")) is not None
+                and isinstance(row.get("sessionId"), str) and row["sessionId"]):
+            identity = _replay_identity(row)
+            if identity is not None:
+                if (uuid, identity) in seen:
+                    continue
+                seen.add((uuid, identity))
+        yield row
 
 
 def _finalize_claude_usage(turn: _RawTurn) -> None:
@@ -604,78 +690,106 @@ def _repeated(value: object, *keys: str) -> bool:
     return isinstance(value, _RepeatedKeys) and not value.repeated.isdisjoint(keys)
 
 
-def _records(
-    path: Path, *,
-    object_pairs_hook: Callable[[list[tuple[str, object]]], dict[str, object]] | None = None,
-) -> tuple[list[dict[str, object]], LocalSourceRevision]:
-    if path.name.endswith(".jsonl.zst"):
-        return _compressed_records(path, object_pairs_hook=object_pairs_hook)
-    if path.stat().st_size > _MAX_LOCAL_VERIFY_BYTES:
-        raise ValueError("history_file_too_large")
-    records: list[dict[str, object]] = []
-    partial_tail = False
-    prefix_digest = hashlib.sha256()
-    prefix_bytes = 0
-    full_digest = hashlib.sha256()
-    full_bytes = 0
-    with path.open("rb") as handle:
-        while raw := handle.readline(_MAX_LINE_BYTES + 1):
-            if full_bytes + len(raw) > _MAX_LOCAL_VERIFY_BYTES:
-                raise ValueError("history_file_too_large")
-            if len(raw) > _MAX_LINE_BYTES:
-                raise ValueError("history_line_too_large")
-            if full_bytes + len(raw) > _MAX_LOCAL_FILE_BYTES:
-                # Keep a bounded parsed prefix, but hash the remainder so the
-                # committed revision still identifies the entire source file.
-                full_digest.update(raw)
-                full_bytes += len(raw)
-                while block := handle.read(1024 * 1024):
-                    if full_bytes + len(block) > _MAX_LOCAL_VERIFY_BYTES:
-                        raise ValueError("history_file_too_large")
-                    full_digest.update(block)
-                    full_bytes += len(block)
-                partial_tail = True
-                break
-            full_digest.update(raw)
-            full_bytes += len(raw)
-            if not raw.strip():
-                prefix_digest.update(raw)
-                prefix_bytes += len(raw)
-                continue
-            if len(records) >= _MAX_EVENTS:
-                raise ValueError("history_event_limit")
+class _HistoryRows:
+    """Stream complete JSONL records while hashing the physical revision."""
+
+    def __init__(self, path: Path, *, claude: bool = False,
+                 check_cancelled: Callable[[], None] | None = None) -> None:
+        self.check_cancelled = check_cancelled
+        self.path = path
+        self.claude = claude
+        self.count = 0
+        self.row_bytes = 0
+        self.row_start = 0
+        self.revision: LocalSourceRevision
+
+    def __iter__(self):
+        initial = self.path.stat()
+        if initial.st_size > _physical_limit(self.claude):
+            raise ValueError("history_file_too_large")
+        compressed = self.path.name.endswith(".jsonl.zst")
+        decoded = 0
+        next_check = 0
+        prefix = hashlib.sha256()
+        partial = False
+        with self.path.open("rb") as handle, ExitStack() as stack:
+            source = _HashedSource(handle, _physical_limit(self.claude))
             try:
-                row = json.loads(raw, object_pairs_hook=object_pairs_hook)
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-                # A live writer commonly leaves one incomplete final record.
-                # Preserve every complete record and expose the omission; a
-                # malformed newline-terminated record still rejects the file.
-                if not raw.endswith((b"\n", b"\r")) and not handle.read(1):
-                    partial_tail = True
-                    break
-                raise ValueError("malformed_jsonl") from exc
-            if not isinstance(row, dict):
-                raise ValueError("malformed_record")
-            records.append(row)
-            prefix_digest.update(raw)
-            prefix_bytes += len(raw)
-    return records, LocalSourceRevision(
-        full_bytes, full_digest.hexdigest(), prefix_bytes,
-        prefix_digest.hexdigest(), partial_tail,
-    )
+                lines = source
+                if compressed:
+                    decoder = zstandard.ZstdDecompressor(
+                        max_window_size=_MAX_ZSTD_WINDOW_BYTES,
+                    ).stream_reader(source, read_across_frames=True, closefd=False)
+                    lines = stack.enter_context(io.BufferedReader(decoder))
+                while raw := lines.readline(_MAX_LINE_BYTES + 1):
+                    if self.check_cancelled is not None and decoded >= next_check:
+                        self.check_cancelled()
+                        next_check = decoded + 1024 * 1024
+                    if len(raw) > _MAX_LINE_BYTES:
+                        raise ValueError("history_line_too_large")
+                    if decoded + len(raw) > _decoded_limit(self.claude):
+                        partial = True
+                        break
+                    if raw.strip():
+                        if self.count >= (_MAX_EVENTS if self.claude else _MAX_CODEX_RECORDS):
+                            raise ValueError("history_event_limit")
+                        try:
+                            row = json.loads(raw, object_pairs_hook=_history_object if self.claude else None)
+                        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+                            if not compressed and not raw.endswith((b"\n", b"\r")) and not source.read(1):
+                                partial = True
+                                break
+                            raise ValueError("malformed_jsonl") from exc
+                        if not isinstance(row, dict):
+                            raise ValueError("malformed_record")
+                        self.count += 1
+                        self.row_start = decoded
+                        self.row_bytes = len(raw)
+                        yield row
+                    decoded += len(raw)
+                    if not compressed:
+                        prefix.update(raw)
+                while source.read(1024 * 1024):
+                    pass
+                if compressed and not partial:
+                    _validate_zstd_frames(handle, initial.st_size)
+            except zstandard.ZstdError as exc:
+                raise ValueError("invalid_compressed_history") from exc
+            if compressed and (source.size != initial.st_size
+                               or self.path.stat().st_mtime_ns != initial.st_mtime_ns):
+                raise ValueError("local_source_changed")
+        if compressed:
+            # A decoded boundary is not a seekable physical archive offset.
+            decoded = 0 if partial else source.size
+            if not partial:
+                prefix = source.digest
+        self.revision = LocalSourceRevision(
+            source.size, source.digest.hexdigest(), decoded, prefix.hexdigest(), partial,
+        )
 
 
-class _CompressedSource:
-    """Hash and bound physical archive bytes as the decoder reads them."""
+def _records(path: Path, *, claude: bool = False) -> tuple[list[dict[str, object]], LocalSourceRevision]:
+    rows = _HistoryRows(path, claude=claude)
+    return list(rows), rows.revision
 
-    def __init__(self, handle) -> None:
+
+class _HashedSource:
+    """Hash and bound physical bytes, including unread tails and frame headers."""
+
+    def __init__(self, handle, limit: int) -> None:
+        self.limit = limit
         self.handle = handle
         self.digest = hashlib.sha256()
         self.size = 0
 
     def read(self, size: int = -1) -> bytes:
-        block = self.handle.read(size)
-        if self.size + len(block) > _MAX_LOCAL_VERIFY_BYTES:
+        return self._account(self.handle.read(size))
+
+    def readline(self, size: int) -> bytes:
+        return self._account(self.handle.readline(size))
+
+    def _account(self, block: bytes) -> bytes:
+        if self.size + len(block) > self.limit:
             raise ValueError("history_file_too_large")
         self.digest.update(block)
         self.size += len(block)
@@ -704,62 +818,6 @@ def _validate_zstd_frames(handle, physical_limit: int) -> None:
         raise ValueError("invalid_compressed_history")
 
 
-def _compressed_records(
-    path: Path, *,
-    object_pairs_hook: Callable[[list[tuple[str, object]]], dict[str, object]] | None = None,
-) -> tuple[list[dict[str, object]], LocalSourceRevision]:
-    initial = path.stat()
-    if initial.st_size > _MAX_LOCAL_VERIFY_BYTES:
-        raise ValueError("history_file_too_large")
-    records: list[dict[str, object]] = []
-    decoded_bytes = 0
-    partial = False
-    with path.open("rb") as handle:
-        source = _CompressedSource(handle)
-        try:
-            decoder = zstandard.ZstdDecompressor(
-                max_window_size=_MAX_ZSTD_WINDOW_BYTES,
-            ).stream_reader(source, read_across_frames=True, closefd=False)
-            with decoder, io.BufferedReader(decoder) as lines:
-                while raw := lines.readline(_MAX_LINE_BYTES + 1):
-                    if len(raw) > _MAX_LINE_BYTES:
-                        raise ValueError("history_line_too_large")
-                    if decoded_bytes + len(raw) > _MAX_LOCAL_FILE_BYTES:
-                        partial = True
-                        break
-                    decoded_bytes += len(raw)
-                    if not raw.strip():
-                        continue
-                    if len(records) >= _MAX_EVENTS:
-                        raise ValueError("history_event_limit")
-                    try:
-                        row = json.loads(raw, object_pairs_hook=object_pairs_hook)
-                    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-                        raise ValueError("malformed_jsonl") from exc
-                    if not isinstance(row, dict):
-                        raise ValueError("malformed_record")
-                    records.append(row)
-        except zstandard.ZstdError as exc:
-            raise ValueError("invalid_compressed_history") from exc
-        while source.read(1024 * 1024):
-            pass
-        if not partial:
-            try:
-                _validate_zstd_frames(handle, initial.st_size)
-            except zstandard.ZstdError as exc:
-                raise ValueError("invalid_compressed_history") from exc
-        if (source.size != initial.st_size
-                or path.stat().st_mtime_ns != initial.st_mtime_ns):
-            raise ValueError("local_source_changed")
-    full_hash = source.digest.hexdigest()
-    return records, LocalSourceRevision(
-        source.size, full_hash,
-        0 if partial else source.size,
-        hashlib.sha256(b"").hexdigest() if partial else full_hash,
-        partial,
-    )
-
-
 def _latest_source_sample(
     path: Path, revision: LocalSourceRevision, *, home: Path | None,
     capture_content: bool,
@@ -773,7 +831,7 @@ def _latest_source_sample(
     decoded_size = 0
     if path.name.endswith(".jsonl.zst"):
         with path.open("rb") as handle:
-            source = _CompressedSource(handle)
+            source = _HashedSource(handle, _MAX_LOCAL_VERIFY_BYTES)
             try:
                 with zstandard.ZstdDecompressor(
                     max_window_size=_MAX_ZSTD_WINDOW_BYTES,
@@ -942,15 +1000,15 @@ def _command_from_arguments(value: object) -> str:
     return _command_from_arguments(decoded)
 
 
-def _result_details(value: object) -> tuple[int | None, bool | None, str]:
+def _result_details(value: object, *, capture_content: bool) -> tuple[int | None, bool | None, str]:
     decoded = value
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
         except (json.JSONDecodeError, RecursionError):
-            return None, None, _bounded_redacted_content(value)
+            return None, None, _bounded_redacted_content(value) if capture_content else ""
     if not isinstance(decoded, dict):
-        return None, None, _bounded_redacted_content(decoded)
+        return None, None, _bounded_redacted_content(decoded) if capture_content else ""
     exit_code = decoded.get("exit_code")
     if (
         isinstance(exit_code, bool)
@@ -962,7 +1020,7 @@ def _result_details(value: object) -> tuple[int | None, bool | None, str]:
     if not isinstance(is_error, bool):
         is_error = exit_code != 0 if exit_code is not None else None
     output = decoded.get("output") or decoded.get("result") or decoded.get("stdout") or ""
-    return exit_code, is_error, _bounded_redacted_content(output)
+    return exit_code, is_error, _bounded_redacted_content(output) if capture_content else ""
 
 
 def _event(
@@ -1004,8 +1062,19 @@ def _event(
     )
 
 
-def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
-    records, revision = _records(path)
+def _parse_codex(
+    path: Path, *, home: Path | None, capture_content: bool = True,
+    check_cancelled: Callable[[], None] | None = None,
+) -> _ParsedHistory:
+    records = _HistoryRows(path, check_cancelled=check_cancelled)
+    payload_bytes = 0
+
+    def account(size: int) -> None:
+        nonlocal payload_bytes
+        payload_bytes += size
+        if payload_bytes > _MAX_CODEX_PAYLOAD_BYTES:
+            raise ValueError("history_event_limit")
+
     session_id = ""
     parent_session_id: str | None = None
     logical_session_id: str | None = None
@@ -1013,11 +1082,18 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
     active: _RawTurn | None = None
     turns: list[_RawTurn] = []
     event_budget = _EventBudget()
-    calls: dict[str, tuple[str, str]] = {}
+    calls: dict[str, str] = {}
     for row in records:
         payload = _mapping(row.get("payload"))
         outer = row.get("type")
         occurred_at = _time(row.get("timestamp"))
+        # Charge source rows for unbounded identifiers, model and arguments.
+        # For clipped text and results charge only the extracted bytes.
+        if payload is not None and (
+            outer in ("session_meta", "turn_context")
+            or payload.get("type") in ("task_started", "function_call", "custom_tool_call")
+        ):
+            account(records.row_bytes)
         if outer == "session_meta" and payload is not None and not session_id:
             # Current Codex histories use ``id`` for the physical run and may
             # reuse ``session_id`` across its root and child histories.
@@ -1042,6 +1118,8 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
         if not session_id or payload is None:
             continue
         inner = payload.get("type")
+        if inner is not None and not isinstance(inner, str):
+            raise ValueError("malformed_record")
         if outer == "event_msg" and inner == "task_started":
             if active is not None:
                 turns.append(active)
@@ -1077,9 +1155,10 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
             call_id = _bounded_utf8(
                 str(payload.get("call_id") or payload.get("id") or ""), 256
             )
-            arguments = payload.get("arguments") or payload.get("input")
-            command = _command_from_arguments(arguments)
-            calls[call_id] = (name, command)
+            arguments = (payload.get("arguments") or payload.get("input")) if capture_content else None
+            command = _command_from_arguments(arguments) if capture_content else ""
+            account(len(command.encode()))
+            calls[call_id] = name
             _event(
                 active,
                 occurred_at,
@@ -1102,9 +1181,10 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
             "function_call_output",
         }:
             call_id = _bounded_utf8(str(payload.get("call_id") or ""), 256)
-            name, _ = calls.get(call_id, ("unknown", ""))
+            name = calls.get(call_id, "unknown")
             raw_output = payload.get("output")
-            exit_code, is_error, output = _result_details(raw_output)
+            exit_code, is_error, output = _result_details(raw_output, capture_content=capture_content)
+            account(len(output.encode()))
             status = (
                 ExecutionStatus.FAILED
                 if is_error is True
@@ -1131,24 +1211,25 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
                     status=status,
                     has_content=True,
                 )
-        elif (outer == "response_item" and inner == "message"
+        elif (capture_content and outer == "response_item" and inner == "message"
               and payload.get("role") == "assistant"
               and payload.get("phase") == "commentary"
               and occurred_at is not None):
             content = payload.get("content")
             if isinstance(content, list):
-                parts = [block.get("text") for item in content
+                parts = [part for item in content
                          if (block := _mapping(item)) is not None
                          and block.get("type") == "output_text"
-                         and isinstance(block.get("text"), str)]
+                         and isinstance(part := block.get("text"), str)]
                 if parts:
                     safe = _safe_text("\n".join(parts[:8]), home=home).value
                     note = _bounded_utf8(" ".join(safe.split()), 256)
                     if note:
                         line = f"{occurred_at.isoformat()} · {note}"
+                        account(len(line.encode()))
                         active.progress.append(line)
                         active.progress_count += 1
-        elif outer == "event_msg" and inner in {"user_message", "item_completed"}:
+        elif capture_content and outer == "event_msg" and inner in {"user_message", "item_completed"}:
             if inner == "user_message":
                 text = _safe_text(payload.get("message"), home=home)
             else:
@@ -1158,6 +1239,7 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
                     continue
                 text = _message_text(item, home=home)
             if text.value:
+                account(len(text.value.encode()) + len(text.legacy_value.encode()))
                 appended = _append_turn_text(
                     active.request, active.legacy_request, text
                 )
@@ -1165,11 +1247,12 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
                 active.legacy_request = appended.legacy_value
                 active.request_truncated = active.request_truncated or appended.truncated
         elif (
-            outer == "event_msg"
+            capture_content and outer == "event_msg"
             and inner == "agent_message"
             and payload.get("phase") == "final_answer"
         ):
             response = _safe_text(payload.get("message"), home=home)
+            account(len(response.value.encode()) + len(response.legacy_value.encode()))
             active.response = response.value
             active.legacy_response = response.legacy_value
             active.response_truncated = response.truncated
@@ -1183,11 +1266,13 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
         elif outer == "event_msg" and inner == "task_complete":
             if payload.get("turn_id") != active.source_id:
                 continue
-            response = _safe_text(payload.get("last_agent_message"), home=home)
-            if response.value:
-                active.response = response.value
-                active.legacy_response = response.legacy_value
-                active.response_truncated = response.truncated
+            if capture_content:
+                response = _safe_text(payload.get("last_agent_message"), home=home)
+                if response.value:
+                    account(len(response.value.encode()) + len(response.legacy_value.encode()))
+                    active.response = response.value
+                    active.legacy_response = response.legacy_value
+                    active.response_truncated = response.truncated
             active.status = ExecutionStatus.COMPLETED
             active.ended_at = _time(payload.get("completed_at")) or occurred_at
             turns.append(active)
@@ -1196,6 +1281,7 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
         turns.append(active)
     if not session_id:
         raise ValueError("unsupported_history")
+    revision = records.revision
     previous_turn_total: dict[str, int] | None = None
     for turn_index, turn in enumerate(turns):
         previous_turn_total = _finalize_codex_usage(
@@ -1206,7 +1292,7 @@ def _parse_codex(path: Path, *, home: Path | None) -> _ParsedHistory:
     return _ParsedHistory(
         session_id, version, turns, parent_session_id, logical_session_id,
         revision.complete_prefix_bytes, revision.complete_prefix_sha256,
-        len(records), revision,
+        records.count, revision,
     )
 
 
@@ -1269,17 +1355,13 @@ def _claude_row_owner(
     return next(iter(parents), current) if len(parents) <= 1 else None
 
 
-def _claude_input_peaks(
+def _claude_exclusions(
     records: list[dict[str, object]], turns: list[_RawTurn], starts: dict[int, int],
-    *, session_id: str, parent_session_id: str | None, partial_tail: bool,
-) -> dict[int, int]:
-    """Certify complete turn measurements without changing legacy usage accounting.
-
-    Use the parser's exact turn boundaries and coalesced response counts. Inspect
-    even rows omitted from the event stream, since a later fragment can disprove
-    the attribution or completion of an earlier one.
-    """
-    excluded: set[int] = {len(turns) - 1} if partial_tail else set()
+    *, session_id: str, parent_session_id: str | None,
+) -> tuple[set[int], set[tuple[int, str | None]]]:
+    """Check attribution even for rows that produce no events."""
+    excluded: set[int] = set()
+    incomplete: set[tuple[int, str | None]] = set()
     owners: dict[str, int | None] = {}
     responses: dict[str, tuple[int, str]] = {}
     requests: dict[str, str] = {}
@@ -1288,17 +1370,17 @@ def _claude_input_peaks(
         index = starts.get(position, index)
         kind = row.get("type")
         if _repeated(row, "type", "isMeta", "uuid"):
-            return {}
+            return set(range(len(turns))), set()
         # A new request is a root even when its parent is the previous answer.
         owner = index if position in starts else _claude_row_owner(row, owners, index)
         if not _claude_session_matches(row, session_id, parent_session_id):
             owner = None
         uuid = row.get("uuid")
         if isinstance(uuid, str) and uuid and owners.setdefault(uuid, owner) != owner:
-            return {}
+            return set(range(len(turns))), set()
         if kind in ("user", "assistant") and row.get("isMeta") is not True:
             if owner is None:
-                return {}
+                return set(range(len(turns))), set()
             if owner != index:
                 excluded.update((owner, index))
             message = row.get("message")
@@ -1306,14 +1388,14 @@ def _claude_input_peaks(
                     or _repeated(row, "message") or _repeated(message, "id")
                     or (parent_session_id is not None and "agentId" not in row)
                     or row.get("isMeta", False) is not False):
-                return {}
+                return set(range(len(turns))), set()
             if kind == "user" and _ambiguous_claude_request(row, message):
-                return {}
+                return set(range(len(turns))), set()
             if kind == "assistant":
                 response = _provider_response_id(message.get("id"))
                 model = message.get("model")
                 if index < 0 or not _usable_claude_fragment(row, message, turns[index]):
-                    excluded.add(index)
+                    incomplete.add((index, response))
                 if response is None or not response.strip():
                     excluded.add(index)
                 else:
@@ -1329,6 +1411,10 @@ def _claude_input_peaks(
                     ):
                         excluded.add(index)
 
+    return excluded, incomplete
+
+
+def _claude_input_peaks(turns: list[_RawTurn], excluded: set[int]) -> dict[int, int]:
     fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
     peaks = {}
     for sequence, turn in enumerate(turns[:AGENT_RUN_READ_MAX_TURNS]):
@@ -1341,7 +1427,17 @@ def _claude_input_peaks(
 
 
 def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
-    records, revision = _records(path, object_pairs_hook=_history_object)
+    reader = _HistoryRows(path, claude=True)
+    records = []
+    offsets = []
+    for record in _claude_records_once(reader):
+        offsets.append(reader.row_start)
+        records.append(record)
+    revision = reader.revision
+    source_count = reader.count
+    if len(records) != source_count:
+        revision = _ReplayRevision(**_revision_fields(revision), boundaries=[])
+    fragments: dict[tuple[int, str], list[_ClaudeFragment]] = {}
     session_id = ""
     parent_session_id: str | None = None
     version = ""
@@ -1353,6 +1449,10 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
     seen_tool_calls: set[str] = set()
     starts: dict[int, int] = {}
     for position, row in enumerate(records):
+        if isinstance(revision, _ReplayRevision):
+            revision.boundaries.append((
+                offsets[position], len(turns) + int(active is not None), event_budget.count,
+            ))
         if row.get("isMeta") is True or row.get("type") not in ("user", "assistant"):
             continue
         message = row.get("message")
@@ -1374,18 +1474,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         origin_kind = origin.get("kind") if origin is not None else None
         turn_origin = row.get("turnOrigin")
         turn_origin_kind = (_mapping(turn_origin) or {}).get("kind")
-        is_request_boundary = (
-            row.get("type") == "user"
-            and row.get("sourceToolAssistantUUID") is None
-            and row.get("toolUseResult") is None
-            and not any(
-                (_mapping(item) or {}).get("type") == "tool_result"
-                for item in (
-                    message.get("content") if isinstance(message.get("content"), list) else []
-                )
-            )
-        )
-        if is_request_boundary:
+        if _claude_request_boundary(row, message):
             if active is not None:
                 turns.append(active)
             source_id = row.get("uuid")
@@ -1450,8 +1539,9 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         model = message.get("model")
         response_text = _message_text(message, home=home)
         model_event = model_events.get(message_id) if message_id is not None else None
+        if message_id is not None:
+            fragments.setdefault((len(turns), message_id), []).append((row, message))
         if message_id is not None and model_event is None:
-            usage = _record_claude_usage(active, message_id, message.get("usage")) or {}
             api_error = _claude_api_error(row)
             _event(
                 active,
@@ -1464,8 +1554,8 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
                     "response_model": model or "unknown",
                     "operation": "chat",
                     "finish_reason": message.get("stop_reason") or "",
-                    "input_tokens": usage.get("input_tokens"),
-                    "output_tokens": usage.get("output_tokens"),
+                    "input_tokens": None,
+                    "output_tokens": None,
                     **({"error": api_error} if api_error is not None else {}),
                 },
                 status=(
@@ -1485,14 +1575,6 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
             if api_error is not None and not model_event.attributes.get("error"):
                 model_event.status = ExecutionStatus.FAILED
                 model_event.attributes["error"] = api_error
-            usage = _record_claude_usage(active, message_id, message.get("usage"))
-            if usage is None:
-                for name in ("input_tokens", "output_tokens"):
-                    model_event.attributes[name] = None
-            else:
-                for name in ("input_tokens", "output_tokens"):
-                    if name in usage:
-                        model_event.attributes[name] = usage[name]
             if response_text.value and not model_event.response_text:
                 model_event.response_text = response_text.value
                 model_event.legacy_response_text = response_text.legacy_value
@@ -1539,16 +1621,37 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         turns.append(active)
     if not session_id:
         raise ValueError("unsupported_history")
-    for turn in turns:
+    excluded, incomplete = _claude_exclusions(
+        records, turns, starts, session_id=session_id, parent_session_id=parent_session_id,
+    )
+    for (index, response), rows in fragments.items():
+        turn = turns[index]
+        usage = _claude_response_usage(
+            turn, rows, trusted_owner=index not in excluded and (index, response) not in incomplete,
+        )
+        if usage is None:
+            turn.usage_invalid = True
+        else:
+            turn.claude_usage_by_response_id[response] = usage
+    for index, turn in enumerate(turns):
+        for event in turn.events:
+            if not event.provider_response_id:
+                continue
+            usage = turn.claude_usage_by_response_id.get(event.provider_response_id)
+            if usage is not None:
+                for name in ("input_tokens", "output_tokens"):
+                    event.attributes[name] = usage.get(name)
+                last = fragments[index, event.provider_response_id][-1][1]
+                if not event.attributes["finish_reason"] and isinstance(last.get("stop_reason"), str):
+                    event.attributes["finish_reason"] = last["stop_reason"]
         _finalize_claude_usage(turn)
+    excluded.update(index for index, _ in incomplete)
+    if revision.partial_final_line:
+        excluded.add(len(turns) - 1)
     return _ParsedHistory(
         session_id, version, turns, parent_session_id, parent_session_id or session_id,
         revision.complete_prefix_bytes, revision.complete_prefix_sha256,
-        len(records), revision,
-        input_peaks=_claude_input_peaks(
-            records, turns, starts, session_id=session_id, parent_session_id=parent_session_id,
-            partial_tail=revision.partial_final_line,
-        ),
+        source_count, revision, input_peaks=_claude_input_peaks(turns, excluded),
     )
 
 
@@ -2171,8 +2274,17 @@ def capture_local_agents(
     """
     if not tenant_id:
         raise ValueError("tenant_id is required")
-    sources = (("claude-code", claude_root, _parse_claude), ("codex", codex_root, _parse_codex))
     summary = LocalCaptureSummary()
+
+    def check_cancelled() -> None:
+        if should_cancel is not None and should_cancel():
+            raise CaptureCancelled(summary)
+
+    codex_parser = partial(
+        _parse_codex, capture_content=capture_content,
+        check_cancelled=check_cancelled if should_cancel is not None else None,
+    )
+    sources = (("claude-code", claude_root, _parse_claude), ("codex", codex_root, codex_parser))
     listed: dict[str, list[Path]] = {}
     for source_kind, root, _parser in sources:
         if root is not None:
@@ -2181,6 +2293,7 @@ def capture_local_agents(
     if progress is not None:
         progress(0, total)
     capture_service = AgentCaptureService(storage)
+    diagnostic_path = codex_diagnostic_path(codex_root) if codex_root is not None else None
     codex_usage_by_thread: dict[str, list[tuple[float, int, int, int | None]]] = {}
     accepted_codex_sessions: set[str] = set()
     scan_work = []
@@ -2193,8 +2306,7 @@ def capture_local_agents(
             scan_work.append((locator_hash, source_kind, path, parser, source_scope))
     scan_work.sort(key=lambda row: row[0])
     for locator_hash, source_kind, path, parser, source_scope in scan_work:
-        if should_cancel is not None and should_cancel():
-            raise CaptureCancelled(summary)
+        check_cancelled()
         summary.files += 1
         try:
             stat = path.stat()
@@ -2212,14 +2324,12 @@ def capture_local_agents(
         projection_complete = False
         outcome_code = "failed"
         try:
-                    if should_cancel is not None and should_cancel():
-                        raise CaptureCancelled(summary)
-                    if observed_size > _MAX_LOCAL_VERIFY_BYTES:
+                    check_cancelled()
+                    if observed_size > _physical_limit(source_kind == "claude-code"):
                         raise ValueError("history_file_too_large")
                     parsed = parser(path, home=home)
-                    if should_cancel is not None and should_cancel():
-                        raise CaptureCancelled(summary)
-                    if source_kind == "codex":
+                    check_cancelled()
+                    if source_kind == "codex" and diagnostic_path is not None:
                         codex_usage_by_thread.setdefault(parsed.session_id, []).extend(
                             _codex_model_usage(parsed)
                         )
@@ -2264,7 +2374,7 @@ def capture_local_agents(
                     )
                     if (source_revision.partial_final_line
                             and (path.name.endswith(".jsonl.zst")
-                                 or source_revision.full_bytes > _MAX_LOCAL_FILE_BYTES)):
+                                 or source_revision.full_bytes > _decoded_limit(source_kind == "claude-code"))):
                         latest = _latest_source_sample(
                             path, source_revision, home=home,
                             capture_content=capture_content,
@@ -2379,7 +2489,7 @@ def capture_local_agents(
                     if not source_line_complete:
                         source_partial_reason = ("bounded_source_prefix"
                                   if path.name.endswith(".jsonl.zst")
-                                  or source_revision.full_bytes > _MAX_LOCAL_FILE_BYTES
+                                  or source_revision.full_bytes > _decoded_limit(source_kind == "claude-code")
                                   else "unfinished_final_record")
                         summary.source_partial_files += 1
                         summary.partial_reasons[source_partial_reason] = (
@@ -2409,9 +2519,8 @@ def capture_local_agents(
             )
             if progress is not None:
                 progress(summary.files, total)
-    if should_cancel is not None and should_cancel():
-        raise CaptureCancelled(summary)
-    if codex_root is not None and (diagnostic_path := codex_diagnostic_path(codex_root)):
+    check_cancelled()
+    if codex_root is not None and diagnostic_path is not None:
         try:
             context = ImportContext(
                 adapter="codex",

@@ -904,13 +904,13 @@ def test_setup_capture_cancel_preserves_committed_files_and_allows_retry(tmp_pat
     real_parser = local_agents._parse_codex
     parsed = 0
 
-    def pause_second(path, *, home):
+    def pause_second(path, **kwargs):
         nonlocal parsed
         parsed += 1
         if parsed == 2:
             entered_second.set()
             assert release_second.wait(10)
-        return real_parser(path, home=home)
+        return real_parser(path, **kwargs)
 
     monkeypatch.setattr(local_agents, "_parse_codex", pause_second)
 
