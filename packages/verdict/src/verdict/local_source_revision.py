@@ -9,8 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import zstandard
@@ -21,7 +22,12 @@ from verdict.evidence import (
     AgentTurn,
     PrivacyClassification,
 )
-from verdict.normalized_evidence import merge_agent_event, merge_agent_run, merge_agent_turn
+from verdict.normalized_evidence import (
+    merge_agent_event,
+    merge_agent_run,
+    merge_agent_turn,
+    reject_lost_model_usage,
+)
 from verdict.redaction import redact_structure
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -115,6 +121,39 @@ class LocalSourceRevision:
                     or self.source_turn_count == 0
                     or self.min_turn_at is None or self.max_turn_at is None):
                 raise ValueError("invalid local source coverage")
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReplayRevision(LocalSourceRevision):
+    """Transient counts before each retained record, indexed by source byte offset."""
+
+    boundaries: list[tuple[int, int, int]]
+
+    def check_prefix(self, prior: LocalSourceRevision) -> None:
+        # A live file can gain its final newline after the last complete record.
+        index = bisect_left(self.boundaries, (prior.complete_prefix_bytes, -1, -1))
+        counts = (self.source_turn_count, self.source_event_count)
+        if index < len(self.boundaries):
+            _, turns, events = self.boundaries[index]
+            counts = turns, events
+        if counts != (prior.source_turn_count, prior.source_event_count):
+            raise ValueError("local_source_reprojection_required")
+
+
+def _revision_fields(revision: LocalSourceRevision) -> dict:
+    return {f.name: getattr(revision, f.name) for f in fields(LocalSourceRevision)}
+
+
+def verified_merge_source(
+    source: str, candidate: LocalSourceRevision, prior: LocalSourceRevision | None,
+    *, rewritten: bool, existing: bool,
+) -> str | None:
+    """Only verified prefix extensions may replace a provisional response count."""
+    if source == "claude-code" and (rewritten or prior is None or prior.source_event_count is None):
+        if existing and isinstance(candidate, _ReplayRevision):
+            raise ValueError("local_source_reprojection_required")
+        return None
+    return source
 
 
 def revision_from_row(row: Mapping[str, object] | None) -> LocalSourceRevision | None:
@@ -321,6 +360,10 @@ def verify_source_revision(
                     or candidate.source_turn_count != candidate.v1_turn_count
                     or candidate.source_event_count != candidate.v1_event_count):
                 raise ValueError("local_source_conflict")
+        if isinstance(candidate, _ReplayRevision):
+            if compatible_rewrite:
+                raise ValueError("local_source_reprojection_required")
+            candidate.check_prefix(prior)
     if path.stat().st_size != candidate.full_bytes:
         raise ValueError("local_source_changed")
     if hash_file_prefix(path, candidate.full_bytes) != candidate.full_sha256:
@@ -333,6 +376,7 @@ def verify_retained_local_evidence(
     candidate: AgentRunBundle,
     *,
     require_recorded_content: bool = False,
+    local_source: str | None = None,
     legacy_turn_previews: Mapping[str, tuple[str | None, str | None]] | None = None,
     automatic_turn_ids: frozenset[str] = frozenset(),
 ) -> None:
@@ -383,12 +427,12 @@ def verify_retained_local_evidence(
                 )
             ):
                 raise ValueError("previously captured event content is absent")
-            merge_agent_event(
-                old_event, new_event,
-                local_source=None if require_recorded_content else candidate.session.source_kind,
-            )
+            # A legacy import lacks prefix proof, but its recorded counts still bind.
+            if local_source is None:
+                reject_lost_model_usage(old_event, new_event)
+            merge_agent_event(old_event, new_event, local_source=local_source)
     except (KeyError, ValueError) as exc:
-        if candidate.session.source_kind == "claude-code" and not require_recorded_content:
+        if local_source == "claude-code" and str(exc) != "local_source_conflict":
             raise ValueError("local_source_reprojection_required") from exc
         raise ValueError("local_source_conflict") from exc
 

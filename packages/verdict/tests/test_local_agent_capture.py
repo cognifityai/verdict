@@ -2959,14 +2959,17 @@ def test_claude_peak_call_input_context_reaches_the_turn_on_any_event_page(
                 **records[-1], "uuid": "assistant-2-conflict",
                 "message": {**records[-1]["message"], "usage": {"cache_creation_input_tokens": 99}},
             }) + "\n")
-        assert capture_local_agents(storage, tenant_id="local", claude_root=root).stored == 1
+        # The contradictory call cannot advance the checkpoint while retaining
+        # old usage. The previously verified snapshot remains intact.
+        rejected = capture_local_agents(storage, tenant_id="local", claude_root=root)
+        assert rejected.skip_reasons == {"local_source_conflict": 1}
         with TestClient(create_app(storage=storage_url, tenant_id="local")) as client:
             changed = client.get(route)
             assert changed.status_code == 200
             [updated] = changed.json()["turns"]
             assert updated["turnId"] == turn["turnId"]
             assert updated["tokenUsage"]["totalTokens"] == 395
-            assert "peakInputContextTokens" not in updated["tokenUsage"]
+            assert updated["tokenUsage"]["peakInputContextTokens"] == 54
 
 
 @pytest.mark.parametrize(("input_usage", "expected"), [

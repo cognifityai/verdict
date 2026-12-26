@@ -684,6 +684,16 @@ def _reclassifies_provider_error(current: AgentEvent, incoming: AgentEvent) -> b
     )
 
 
+def reject_lost_model_usage(previous: AgentEvent | None, incoming: AgentEvent) -> None:
+    """An invalid appended Claude usage row cannot leave an old current claim."""
+    if previous is None or incoming.event_type is not AgentEventType.MODEL_CALL:
+        return
+    if any(previous.attributes.get(key) is not None
+           and incoming.attributes.get(key) is None
+           for key in ("input_tokens", "output_tokens")):
+        raise ValueError("local_source_conflict")
+
+
 def merge_agent_event(
     current: AgentEvent | None, incoming: AgentEvent, *, local_source: str | None = None,
 ) -> AgentEvent:
@@ -709,6 +719,8 @@ def merge_agent_event(
         incoming.provenance,
     ) or (current.occurred_at != incoming.occurred_at and not capture_limit_marker):
         raise ValueError("agent event facts cannot be replaced")
+    if local_source is not None:
+        reject_lost_model_usage(current, incoming)
     attributes = dict(current.attributes)
     if (local_source == "claude-code" and current.provenance == "claude:assistant_message"
             and current.event_type is AgentEventType.MODEL_CALL

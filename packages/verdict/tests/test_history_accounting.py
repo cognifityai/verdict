@@ -321,3 +321,100 @@ def test_generic_producer_cannot_advance_linked_output(tmp_path, store):
             traces=[replace(trace, output_tokens=8, finish_reason="end_turn")],
         )
     assert store.list_traces(tenant_id="a")[0].output_tokens == 4
+
+
+def test_conflicting_terminal_cannot_certify_a_stale_snapshot(tmp_path, store):
+    path = tmp_path / "sample.jsonl"
+    path.write_bytes(_encode([_request(0), _answer(1, 4), _answer(2, 9, stop="end_turn")]))
+    assert local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path).stored == 1
+    [before] = store.list_agent_run_bundles("a")
+    _, revision = store.get_agent_capture_snapshot("a", before.run.run_id)
+    with path.open("ab") as stream:
+        stream.write(_encode([_answer(3, 25, stop="end_turn")]))
+    capture = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
+    assert capture.stored == 0 and capture.skipped == 1
+    assert store.get_agent_capture_snapshot("a", before.run.run_id) == (before, revision)
+    assert store.list_traces(tenant_id="a")[0].output_tokens == 9
+    fresh = InMemoryStorage()
+    assert local.capture_local_agents(fresh, tenant_id="a", claude_root=tmp_path).stored == 1
+    assert fresh.list_agent_run_bundles("a")[0].turns[0].total_tokens is None
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_uncertified_legacy_output_cannot_advance(tmp_path, store, conflict):
+    from verdict.capture import AgentCaptureService
+
+    path = tmp_path / "sample.jsonl"
+    path.write_bytes(_encode([_request(0), _answer(1, 4)]))
+    seed = InMemoryStorage()
+    assert local.capture_local_agents(seed, tenant_id="a", claude_root=tmp_path).stored == 1
+    [bundle] = seed.list_agent_run_bundles("a")
+    AgentCaptureService(store).capture(bundle, traces=seed.list_traces(tenant_id="a"))
+    if conflict:
+        path.write_bytes(_encode([_request(0), _answer(1, 4), _answer(2, 3, stop="end_turn")]))
+    else:
+        path.write_bytes(_encode([_request(0), _answer(1, 10, response="b", stop="end_turn")]))
+    result = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
+    assert result.skipped == 1
+    assert store.list_traces(tenant_id="a")[0].output_tokens == 4
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_bad_codex_kind_cannot_abort_another_file(tmp_path, compressed):
+    data = _encode([_row("session_meta", 0, payload={"id": "a"}),
+                    _row("event_msg", 1, payload={"type": "task_started", "turn_id": "u"}),
+                    _row("response_item", 2, payload={"type": {"invalid": True}})])
+    path = tmp_path / ("bad.jsonl.zst" if compressed else "bad.jsonl")
+    path.write_bytes(zstandard.ZstdCompressor().compress(data) if compressed else data)
+    (tmp_path / "ok.jsonl").write_bytes(_encode([
+        _row("session_meta", 0, payload={"id": "b"}),
+        _row("event_msg", 1, payload={"type": "task_started", "turn_id": "v"}),
+    ]))
+    store = InMemoryStorage()
+    summary = local.capture_local_agents(store, tenant_id="a", codex_root=tmp_path)
+    assert summary.files == 2 and summary.stored == 1
+    assert summary.skip_reasons == {"malformed_record": 1}
+
+
+@pytest.mark.parametrize("ending", [b"", b"\n", b'\n{"type":'])
+def test_replayed_source_can_grow_past_a_complete_or_partial_line(tmp_path, ending):
+    path = tmp_path / "sample.jsonl"
+    first = _answer(1, 4, stop="tool_use")
+    prefix = _encode([_request(0), first, _request(2), first]).rstrip(b"\n")
+    path.write_bytes(prefix + ending)
+    store = InMemoryStorage()
+    assert local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path).stored == 1
+    path.write_bytes(prefix + b"\n" + _encode([_answer(3, 10, response="b", stop="end_turn")]))
+    assert local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path).stored == 1
+    [bundle] = store.list_agent_run_bundles("a")
+    assert [t.output_tokens for t in bundle.turns] == [4, 10]
+
+
+def test_new_output_cannot_inherit_an_old_replay_slot(tmp_path, store):
+    from dataclasses import replace
+
+    from verdict.capture import AgentCaptureService
+
+    first = _answer(3, 4)
+    head = [_request(0), first, _request(2)]
+    path = tmp_path / "sample.jsonl"
+    # Construct a legacy projection with a second stored observation in the slot.
+    path.write_bytes(_encode([*head, {**first, "uuid": "other"}]))
+    seed = InMemoryStorage()
+    assert local.capture_local_agents(seed, tenant_id="a", claude_root=tmp_path).stored == 1
+    [before] = seed.list_agent_run_bundles("a")
+    _, revision = seed.get_agent_capture_snapshot("a", before.run.run_id)
+    raw = _encode([*head, first])
+    path.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    prior = replace(revision, full_bytes=len(raw), complete_prefix_bytes=len(raw),
+                    full_sha256=digest, complete_prefix_sha256=digest)
+    AgentCaptureService(store)._capture_local_history(
+        before, traces=seed.list_traces(tenant_id="a"), source_revision=prior, source_path=path,
+    )
+    committed = store.get_agent_capture_snapshot("a", before.run.run_id)
+    path.write_bytes(raw + _encode([_answer(3, 25, response="other", stop="end_turn")]))
+    summary = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
+    assert summary.skip_reasons == {"local_source_reprojection_required": 1}
+    assert all(t.output_tokens == 4 for t in store.list_traces(tenant_id="a"))
+    assert store.get_agent_capture_snapshot("a", before.run.run_id) == committed

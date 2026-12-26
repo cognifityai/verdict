@@ -40,7 +40,12 @@ from verdict.evidence import (
     stable_evidence_id,
 )
 from verdict.local_recent_facts import LocalFullProjection, LocalRecentFact, tail_turn_json
-from verdict.local_source_revision import _MAX_ZSTD_WINDOW_BYTES, LocalSourceRevision
+from verdict.local_source_revision import (
+    _MAX_ZSTD_WINDOW_BYTES,
+    LocalSourceRevision,
+    _ReplayRevision,
+    _revision_fields,
+)
 from verdict.normalized_evidence import CLAUDE_TERMINAL_STOPS, _LegacyLocalTextUpgrade
 from verdict.redaction import _safe_unicode, redact_structure
 from verdict.schema import Operation, Trace
@@ -550,14 +555,16 @@ _CLAUDE_USAGE_FIELDS = {
 }
 
 
+_ClaudeFragment = tuple[dict[str, object], dict[str, object]]
+
+
 def _claude_response_usage(
-    turn: _RawTurn, rows: list[dict[str, object]], *, trusted_owner: bool,
+    turn: _RawTurn, rows: list[_ClaudeFragment], *, trusted_owner: bool,
 ) -> dict[str, int] | None:
     """Merge complementary fields, or prove ordered output growth to a terminal snapshot."""
     result: dict[str, int] = {}
     snapshots = []
-    for row in rows:
-        message = row["message"]
+    for _, message in rows:
         usage, invalid = _token_usage(message.get("usage"), aliases=_CLAUDE_USAGE_FIELDS)
         if invalid or any(k != "output_tokens" and k in result and result[k] != v
                           for k, v in usage.items()):
@@ -567,14 +574,13 @@ def _claude_response_usage(
     if len({u["output_tokens"] for u in snapshots if "output_tokens" in u}) <= 1:
         return result
 
-    request = rows[0].get("requestId")
+    request = rows[0][0].get("requestId")
     if not trusted_owner or not isinstance(request, str) or not request.strip():
         return None
     previous_at = turn.started_at
     previous_count = 0
     terminal = None
-    for row, usage in zip(rows, snapshots, strict=True):
-        message = row["message"]
+    for (row, message), usage in zip(rows, snapshots, strict=True):
         at = _time(row.get("timestamp"))
         count = usage.get("output_tokens")
         stop = message.get("stop_reason")
@@ -608,7 +614,7 @@ def _replay_identity(row: dict[str, object]) -> bytes | None:
               "isMeta", "isApiErrorMessage", "error", "apiErrorStatus", "sourceToolAssistantUUID",
               "origin", "turnOrigin", "promptSource", "message")
     evidence = {key: row[key] for key in fields if key in row}
-    pending = [evidence]
+    pending: list[object] = [evidence]
     while pending:
         item = pending.pop()
         if isinstance(item, _RepeatedKeys):
@@ -619,17 +625,20 @@ def _replay_identity(row: dict[str, object]) -> bytes | None:
             pending.extend(item)
     if _repeated(row, "uuid", "toolUseResult", *fields):
         return None
-    evidence["requestBoundary"] = _claude_request_boundary(row, row["message"])
+    message = row.get("message")
+    if not isinstance(message, dict):
+        return None
+    evidence["requestBoundary"] = _claude_request_boundary(row, message)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).digest()
 
 
-def _claude_records_once(records: list[dict[str, object]]):
+def _claude_records_once(records: _HistoryRows):
     """Compaction can reparent an old message without creating a new observation."""
     seen = set()
     for row in records:
         uuid = _provider_response_id(row.get("uuid"))
         if (uuid and uuid.strip() and row.get("type") in ("user", "assistant")
-                and isinstance(row.get("message"), dict) and _time(row.get("timestamp")) is not None
+                and _time(row.get("timestamp")) is not None
                 and isinstance(row.get("sessionId"), str) and row["sessionId"]):
             identity = _replay_identity(row)
             if identity is not None:
@@ -691,6 +700,7 @@ class _HistoryRows:
         self.claude = claude
         self.count = 0
         self.row_bytes = 0
+        self.row_start = 0
         self.revision: LocalSourceRevision
 
     def __iter__(self):
@@ -733,6 +743,7 @@ class _HistoryRows:
                         if not isinstance(row, dict):
                             raise ValueError("malformed_record")
                         self.count += 1
+                        self.row_start = decoded
                         self.row_bytes = len(raw)
                         yield row
                     decoded += len(raw)
@@ -1107,6 +1118,8 @@ def _parse_codex(
         if not session_id or payload is None:
             continue
         inner = payload.get("type")
+        if inner is not None and not isinstance(inner, str):
+            raise ValueError("malformed_record")
         if outer == "event_msg" and inner == "task_started":
             if active is not None:
                 turns.append(active)
@@ -1204,10 +1217,10 @@ def _parse_codex(
               and occurred_at is not None):
             content = payload.get("content")
             if isinstance(content, list):
-                parts = [block.get("text") for item in content
+                parts = [part for item in content
                          if (block := _mapping(item)) is not None
                          and block.get("type") == "output_text"
-                         and isinstance(block.get("text"), str)]
+                         and isinstance(part := block.get("text"), str)]
                 if parts:
                     safe = _safe_text("\n".join(parts[:8]), home=home).value
                     note = _bounded_utf8(" ".join(safe.split()), 256)
@@ -1253,12 +1266,13 @@ def _parse_codex(
         elif outer == "event_msg" and inner == "task_complete":
             if payload.get("turn_id") != active.source_id:
                 continue
-            response = _safe_text(payload.get("last_agent_message"), home=home) if capture_content else None
-            if response and response.value:
-                account(len(response.value.encode()) + len(response.legacy_value.encode()))
-                active.response = response.value
-                active.legacy_response = response.legacy_value
-                active.response_truncated = response.truncated
+            if capture_content:
+                response = _safe_text(payload.get("last_agent_message"), home=home)
+                if response.value:
+                    account(len(response.value.encode()) + len(response.legacy_value.encode()))
+                    active.response = response.value
+                    active.legacy_response = response.legacy_value
+                    active.response_truncated = response.truncated
             active.status = ExecutionStatus.COMPLETED
             active.ended_at = _time(payload.get("completed_at")) or occurred_at
             turns.append(active)
@@ -1413,10 +1427,17 @@ def _claude_input_peaks(turns: list[_RawTurn], excluded: set[int]) -> dict[int, 
 
 
 def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
-    records, revision = _records(path, claude=True)
-    source_count = len(records)
-    records = list(_claude_records_once(records))
-    fragments: dict[tuple[int, str], list[dict[str, object]]] = {}
+    reader = _HistoryRows(path, claude=True)
+    records = []
+    offsets = []
+    for record in _claude_records_once(reader):
+        offsets.append(reader.row_start)
+        records.append(record)
+    revision = reader.revision
+    source_count = reader.count
+    if len(records) != source_count:
+        revision = _ReplayRevision(**_revision_fields(revision), boundaries=[])
+    fragments: dict[tuple[int, str], list[_ClaudeFragment]] = {}
     session_id = ""
     parent_session_id: str | None = None
     version = ""
@@ -1428,6 +1449,10 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
     seen_tool_calls: set[str] = set()
     starts: dict[int, int] = {}
     for position, row in enumerate(records):
+        if isinstance(revision, _ReplayRevision):
+            revision.boundaries.append((
+                offsets[position], len(turns) + int(active is not None), event_budget.count,
+            ))
         if row.get("isMeta") is True or row.get("type") not in ("user", "assistant"):
             continue
         message = row.get("message")
@@ -1515,7 +1540,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
         response_text = _message_text(message, home=home)
         model_event = model_events.get(message_id) if message_id is not None else None
         if message_id is not None:
-            fragments.setdefault((len(turns), message_id), []).append(row)
+            fragments.setdefault((len(turns), message_id), []).append((row, message))
         if message_id is not None and model_event is None:
             api_error = _claude_api_error(row)
             _event(
@@ -1616,7 +1641,7 @@ def _parse_claude(path: Path, *, home: Path | None) -> _ParsedHistory:
             if usage is not None:
                 for name in ("input_tokens", "output_tokens"):
                     event.attributes[name] = usage.get(name)
-                last = fragments[index, event.provider_response_id][-1]["message"]
+                last = fragments[index, event.provider_response_id][-1][1]
                 if not event.attributes["finish_reason"] and isinstance(last.get("stop_reason"), str):
                     event.attributes["finish_reason"] = last["stop_reason"]
         _finalize_claude_usage(turn)

@@ -61,7 +61,6 @@ from verdict.evidence import (
 from verdict.local_recent_facts import (
     LocalFullProjection,
     LocalRecentFact,
-    reject_lost_model_usage,
     require_all_retained_facts,
     tail_turn_json,
     trace_evidence_fingerprint,
@@ -76,6 +75,7 @@ from verdict.local_source_revision import (
     same_turn_usage,
     snapshot_input_peak,
     validate_recent_window_json,
+    verified_merge_source,
     verify_retained_local_evidence,
     verify_source_revision,
 )
@@ -1879,6 +1879,7 @@ class SQLiteStorage:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                local_source = None
                 if local_revision is not None:
                     if local_path is None or not isinstance(capture, AgentRunBundle):
                         raise ValueError("local source path is required")
@@ -1897,6 +1898,10 @@ class SQLiteStorage:
                         {row["event_id"] for row in retained},
                         recent_facts, historical_facts,
                     )
+                    local_source = verified_merge_source(
+                        capture.session.source_kind, local_revision, prior,
+                        rewritten=rewritten, existing=source_row is not None,
+                    )
                     if source_row is not None and (
                         prior is None or rewritten or capture.session.source_kind == "claude-code"
                     ):
@@ -1905,7 +1910,7 @@ class SQLiteStorage:
                         )
                         verify_retained_local_evidence(
                             previous[0] if previous else None, capture,
-                            require_recorded_content=rewritten,
+                            require_recorded_content=rewritten, local_source=local_source,
                             legacy_turn_previews=(
                                 text_compatibility.turn_previews
                                 if text_compatibility is not None else None
@@ -1950,9 +1955,6 @@ class SQLiteStorage:
                         for row in prior_links
                     ):
                         raise ValueError("local_source_reprojection_required")
-                local_source = (
-                    capture.session.source_kind if local_revision is not None else None
-                )
                 prepared_traces = []
                 message_updates: set[str] = set()
                 for trace in capture_traces:
@@ -2056,7 +2058,6 @@ class SQLiteStorage:
                             agent_event_from_row(dict(prior_fact)) if prior_fact is not None
                             else None
                         )
-                        reject_lost_model_usage(old_event, fact.event)
                         event = merge_agent_event(old_event, fact.event, local_source=local_source)
                         first_seen = (
                             prior_fact["first_seen_revision"] if prior_fact is not None

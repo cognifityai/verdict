@@ -38,7 +38,9 @@ message once, even when the parent changes. Distinct calls remain separate.
 For a single provider response, matching request and model identities,
 stable input and cache counts, ordered timestamps and nondecreasing output
 can establish a final output count at a terminal stop. A duplicate terminal
-snapshot must agree. Conflicts leave usage unavailable. An open turn can
+snapshot must agree. A fresh import with conflicting counts leaves usage
+unavailable. A rescan that would discard a previously recorded model count
+is rejected and preserves the previous checkpoint. An open turn can
 show recorded components without a final total. A replayed stop cannot
 finish a later turn. Incompatible stored event identities require a clean
 import into a separate database.
