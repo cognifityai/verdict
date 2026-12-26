@@ -157,10 +157,10 @@ rows plus extracted text, commands and result previews. Metadata-only capture
 skips text extraction where possible. Excess records, events or payload bytes
 produce `history_event_limit`. Earlier accepted evidence stays available.
 
-A rescan can extend a previously partial capture. A contradictory model
-count can cause a rescan to fail with `local_source_conflict`. The previous
-checkpoint stays available. If an older Claude Code
-import already stored replayed events, removing them may reassign existing
+A rescan can extend a previously partial capture. If new Claude Code records
+make a saved call or turn count unavailable, the rescan fails with
+`local_source_conflict` and the previous checkpoint stays available. If an
+older import already stored replayed events, removing them may reassign existing
 event IDs. Verdict rejects incompatible rescans with
 `local_source_reprojection_required` or `local_source_conflict`. Import the
 original files into a separate fresh database to see corrected history.

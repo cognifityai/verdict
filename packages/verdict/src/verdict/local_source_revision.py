@@ -17,6 +17,7 @@ from pathlib import Path
 import zstandard
 
 from verdict.evidence import (
+    _TURN_TOKEN_FIELDS,
     EVENT_CONTENT_FIELDS,
     AgentRunBundle,
     AgentTurn,
@@ -393,6 +394,13 @@ def verify_retained_local_evidence(
         new_turns = {turn.turn_id: turn for turn in candidate.turns}
         for old_turn in previous.turns:
             new_turn = new_turns[old_turn.turn_id]
+            # The call may fall outside both stored event windows. A generic
+            # merge would silently copy its old total into the new checkpoint.
+            if candidate.session.source_kind == "claude-code" and any(
+                getattr(old_turn, key) is not None and getattr(new_turn, key) is None
+                for key in _TURN_TOKEN_FIELDS
+            ):
+                raise ValueError("local_source_conflict")
             if require_recorded_content and (
                 (old_turn.user_request_redacted is not None
                  and new_turn.user_request_redacted is None

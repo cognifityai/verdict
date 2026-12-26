@@ -418,3 +418,63 @@ def test_new_output_cannot_inherit_an_old_replay_slot(tmp_path, store):
     assert summary.skip_reasons == {"local_source_reprojection_required": 1}
     assert all(t.output_tokens == 4 for t in store.list_traces(tenant_id="a"))
     assert store.get_agent_capture_snapshot("a", before.run.run_id) == committed
+
+
+@pytest.mark.parametrize("omitted", [True, False])
+def test_rescan_cannot_lose_retained_turn_usage(tmp_path, store, omitted):
+    def results(i, count):
+        return {**_request(i), "message": {"content": [
+            {"type": "tool_result", "tool_use_id": f"{i}-{j}", "content": "ok"}
+            for j in range(count)
+        ]}}
+
+    rows = [_request(0)]
+    if omitted:
+        rows.append(results(1, 1500))
+    rows.extend([_answer(2, 1), _answer(3, 3, stop="end_turn")])
+    if omitted:
+        # Put the response outside both the timeline and the recent window.
+        rows.append(results(4, 55))
+        rows.extend([{"type": "progress"}] * 5000)
+        extra = _answer(5, 7, stop="end_turn")
+    else:
+        extra = _answer(5, 7, response="next", stop="end_turn")
+        del extra["message"]["usage"]["output_tokens"]
+    path = tmp_path / "sample.jsonl"
+    path.write_bytes(_encode(rows))
+    assert local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path).stored == 1
+    [bundle] = store.list_agent_run_bundles("a")
+    assert bundle.turns[0].total_tokens == 16
+    if omitted:
+        assert not store.list_traces(tenant_id="a")
+    before = store.get_agent_capture_snapshot("a", bundle.run.run_id)
+    path.write_bytes(_encode([*rows, extra]))
+    result = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
+    assert result.skip_reasons == {"local_source_conflict": 1}
+    assert store.get_agent_capture_snapshot("a", bundle.run.run_id) == before
+    fresh = InMemoryStorage()
+    assert local.capture_local_agents(fresh, tenant_id="a", claude_root=tmp_path).stored == 1
+    assert fresh.list_agent_run_bundles("a")[0].turns[0].total_tokens is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_conflicting_event_on_an_already_unavailable_turn(tmp_path, store, legacy):
+    from verdict.capture import AgentCaptureService
+
+    path = tmp_path / "sample.jsonl"
+    rows = [_request(0), _answer(1, 4), _answer(2, 3), _answer(3, 5, response="b")]
+    path.write_bytes(_encode(rows))
+    seed = InMemoryStorage() if legacy else store
+    assert local.capture_local_agents(seed, tenant_id="a", claude_root=tmp_path).stored == 1
+    if legacy:
+        AgentCaptureService(store).capture(
+            seed.list_agent_run_bundles("a")[0], traces=seed.list_traces(tenant_id="a"),
+        )
+    [bundle] = store.list_agent_run_bundles("a")
+    assert bundle.turns[0].token_usage_basis is None
+    assert bundle.events[-1].attributes["output_tokens"] == 5
+    before = store.get_agent_capture_snapshot("a", bundle.run.run_id)
+    path.write_bytes(_encode([*rows, _answer(4, 2, response="b", stop="end_turn")]))
+    result = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
+    assert result.skip_reasons == {"local_source_conflict": 1}
+    assert store.get_agent_capture_snapshot("a", bundle.run.run_id) == before
