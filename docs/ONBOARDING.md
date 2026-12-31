@@ -252,7 +252,10 @@ remainder and rescanning clears that temporary coverage state. Beyond 1,000
 turns, the first 1,000 remain as historical evidence while the V1 whole-run
 read refuses to call that prefix complete. For a bounded, fully parsed file
 admitted to full capture, Browse recorded events and Analyze recorded run can
-read verified middle events and tail turns. A file above that admission budget
+read verified middle events and tail turns. In **Turns**, select **Latest** or
+enter a turn number and press **Go** to inspect later recorded turns. For a
+partially retained history, **Last available** opens the last verified page
+and a message shows the gap. A file above that admission budget
 retains only selected recent non-prefix facts, so its omitted middle events
 remain unavailable. The recent view loads selected event details from retained
 facts. An old exact link still opens a selected current event.

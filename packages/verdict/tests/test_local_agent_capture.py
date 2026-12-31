@@ -6262,6 +6262,75 @@ def test_admitted_1001st_turn_is_retained_without_event_marker(tmp_path: Path) -
         storage.close()
 
 
+@pytest.mark.parametrize("unavailable", ["incomplete", "damaged", "missing_status"])
+def test_turn_browser_marks_gaps_without_showing_unverified_rows(tmp_path, unavailable):
+    root = tmp_path / "codex"
+    path = root / "history.jsonl"
+    _write_jsonl(path, _zero_event_codex_history(1001, "long"))
+    if unavailable == "incomplete":
+        with path.open("ab") as stream:
+            stream.write(b'{"type":')
+    db = str(tmp_path / "store.db")
+    with ExitStack() as stack:
+        store = SQLiteStorage(db)
+        stack.callback(store.close)
+        assert capture_local_agents(store, tenant_id="local", codex_root=root).stored == 1
+        [bundle] = store.list_agent_run_bundles("local")
+        if unavailable != "incomplete":
+            payload = json.loads(store._conn.execute(
+                "SELECT payload_json FROM local_tail_turn_facts"
+            ).fetchone()[0])
+            del payload["status" if unavailable == "missing_status" else "turn_id"]
+            store._conn.execute("UPDATE local_tail_turn_facts SET payload_json=?",
+                                (json.dumps(payload),))
+            store._conn.commit()
+    detail = build_agent_run_detail(db, tenant="local", run_id=bundle.run.run_id, turn_offset=999)
+    assert detail["turnPage"]["available"] == 1000
+    assert detail["turnPage"]["sourceTurns"] == 1001
+    assert [turn["sequence"] for turn in detail["turns"]] == [999]
+
+
+def test_retained_turn_analysis_links_outside_the_recent_sample(tmp_path):
+    from verdict.dashboard.app import build_agent_turn_analysis, build_recent_local_sample
+
+    root = tmp_path / "codex"
+    records = _zero_event_codex_history(1102, "long")
+    records.insert(2002, {
+        "timestamp": "2026-08-30T10:00:01Z", "type": "response_item",
+        "payload": {"type": "function_call", "name": "exec_command",
+                    "call_id": "outside-sample", "arguments": '{"cmd":"false"}'},
+    })
+    _write_jsonl(root / "history.jsonl", records)
+    db = str(tmp_path / "store.db")
+    with ExitStack() as stack:
+        store = SQLiteStorage(db)
+        stack.callback(store.close)
+        assert capture_local_agents(store, tenant_id="local", codex_root=root).stored == 1
+        [bundle] = store.list_agent_run_bundles("local")
+        turn_id = store._conn.execute(
+            "SELECT turn_id FROM local_tail_turn_facts WHERE sequence=1000"
+        ).fetchone()[0]
+    run_id = bundle.run.run_id
+    report = build_agent_turn_analysis(db, tenant="local", run_id=run_id, turn_id=turn_id)
+    event_id = report["actions"][0]["eventId"]
+    revision = report["eventRevisions"][event_id]
+    link = dict(run_id=run_id, turn_id=turn_id, event_id=event_id, revision=revision)
+    sample = build_recent_local_sample(db, tenant="local", **link)
+    assert sample["sourceRevision"] == revision
+    assert all(event["eventId"] != event_id for event in sample["events"])
+    assert sample["focusedEvent"]["eventId"] == event_id
+    with pytest.raises(KeyError):
+        build_recent_local_sample(db, tenant="other", **link)
+    with pytest.raises(KeyError, match="stale_revision"):
+        build_recent_local_sample(db, tenant="local", **{**link, "revision": "0" * 64})
+    wrong = build_recent_local_sample(db, tenant="local", **{**link, "turn_id": "wrong"})
+    assert "focusedEvent" not in wrong
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM local_tail_turn_facts WHERE sequence=1000")
+    connection.close()
+    assert "focusedEvent" not in build_recent_local_sample(db, tenant="local", **link)
+
+
 def test_admitted_tail_turn_tokens_appear_in_day_usage(tmp_path: Path) -> None:
     from verdict.dashboard.app import build_agent_usage_bundle
 
@@ -6491,6 +6560,27 @@ def test_admitted_middle_failure_reaches_activated_issue_monitor(tmp_path: Path)
         storage.close()
 
 
+def _check_turn_navigation(database, run_id, tail_id):
+    def page(**kwargs):
+        return build_agent_run_detail(database, tenant="local", run_id=run_id, **kwargs)
+
+    crossing = page(turn_offset=999, turn_limit=2)
+    assert [turn["sequence"] for turn in crossing["turns"]] == [999, 1000]
+    assert crossing["turnPage"]["available"] == 1001
+    assert not crossing["turnPage"]["truncated"]
+    assert page(turn_offset=980)["turnPage"]["truncated"]
+    direct = page(turn_id=tail_id)
+    assert direct["turnPage"]["offset"] == 1000
+    assert direct["turns"][0]["turnId"] == tail_id
+    assert direct["turns"][0]["retainedOnly"] is True
+    assert direct["turns"][0]["evaluation"] is None
+    assert page(turn_offset=1001)["turns"] == []
+    with pytest.raises(KeyError):
+        page(turn_id="absent")
+    with pytest.raises(KeyError):
+        build_agent_run_detail(database, tenant="other", run_id=run_id, turn_id=tail_id)
+
+
 def test_admitted_tail_turn_can_be_analyzed_from_recorded_events(tmp_path: Path) -> None:
     import asyncio
 
@@ -6521,6 +6611,7 @@ def test_admitted_tail_turn_can_be_analyzed_from_recorded_events(tmp_path: Path)
         tail_id = storage._conn.execute(
             "SELECT turn_id FROM local_tail_turn_facts"
         ).fetchone()[0]
+        _check_turn_navigation(str(db), bundle.run.run_id, tail_id)
         report = build_agent_turn_analysis(
             f"sqlite:///{db}", tenant="local", run_id=bundle.run.run_id,
             turn_id=tail_id,
@@ -6597,6 +6688,8 @@ def test_live_postgres_admitted_tail_turn_analysis(tmp_path: Path) -> None:
                 ).fetchone()[0]
         finally:
             storage.close()
+
+        _check_turn_navigation(isolated, bundle.run.run_id, tail_id)
 
         async def read(tenant):
             app = create_app(storage=isolated, tenant_id=tenant)

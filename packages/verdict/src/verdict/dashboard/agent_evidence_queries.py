@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 
+from verdict.dashboard.local_history_page import verified_local_positions
 from verdict.dashboard.query import QuerySession
 from verdict.evidence import AgentRunBundle
 from verdict.local_source_revision import LocalSourceRevision, revision_from_row
@@ -440,6 +442,18 @@ def load_run_page(
         + " LIMIT ? OFFSET ?",  # nosec B608 -- order is a fixed schema expression
         (tenant_id, run_id, event_limit, resolved_offset),
     ))
+    prefix = int(turn_count["count"] if turn_count else 0)
+    revision = local_revisions(session, tenant_id, (run_id,)).get(run_id)
+    source_turns = revision.source_turn_count if revision else None
+    available_turns = prefix
+    if source_turns is not None and source_turns > prefix:
+        try:
+            verified_local_positions(session, tenant_id, run_id)
+        except (KeyError, ValueError, RuntimeError):
+            # A partial or inconsistent projection cannot extend the browser.
+            pass
+        else:
+            available_turns = source_turns
     resolved_turn_offset = turn_offset
     if turn_id is not None:
         focused_turn = session.execute(
@@ -448,6 +462,12 @@ def load_run_page(
             "WHERE tenant_id=? AND run_id=?) page WHERE turn_id=?",
             (tenant_id, run_id, turn_id),
         ).fetchone()
+        if focused_turn is None and available_turns > prefix:
+            focused_turn = session.execute(
+                "SELECT sequence AS ordinal FROM local_tail_turn_facts "
+                "WHERE tenant_id=? AND run_id=? AND turn_id=?",
+                (tenant_id, run_id, turn_id),
+            ).fetchone()
         if focused_turn is None:
             raise KeyError(turn_id)
         resolved_turn_offset = (int(focused_turn["ordinal"]) // turn_limit) * turn_limit
@@ -456,12 +476,22 @@ def load_run_page(
            ORDER BY sequence,turn_id LIMIT ? OFFSET ?""",
         (tenant_id, run_id, turn_limit, resolved_turn_offset),
     ))
+    start = max(prefix, resolved_turn_offset)
+    end = min(available_turns, resolved_turn_offset + turn_limit)
+    if start < end:
+        turns.extend(json.loads(row["payload_json"]) for row in session.execute(
+            "SELECT payload_json FROM local_tail_turn_facts WHERE tenant_id=? AND run_id=? "
+            "AND sequence>=? AND sequence<? ORDER BY sequence",
+            (tenant_id, run_id, start, end),
+        ))
     return {
         "run": run,
         "events": events,
         "turns": turns,
         "eventCount": int(event_count["count"] if event_count else 0),
-        "turnCount": int(turn_count["count"] if turn_count else 0),
+        "turnCount": available_turns,
+        "prefixTurns": prefix,
+        "revision": revision,
         "producerCount": int(producer_count["count"] if producer_count else 0),
         "eventOffset": resolved_offset,
         "turnOffset": resolved_turn_offset,

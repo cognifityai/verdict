@@ -206,8 +206,19 @@ the deterministic run checks to all retained typed events and turns only after
 the same proof; each finding opens its first recorded evidence page. Where an
 existing deterministic rule supports it, the report shows one suggested next
 step with a link to its recorded evidence. The suggestion is not a verified
-cause, recovery, or saving. The
-ordinary run overview remains a bounded prefix view. A saved Insights analysis
+cause, recovery, or saving.
+
+In **Turns**, use **First**, **Latest**, or **Go to turn** to move through
+20 turns per page. For a fully retained local history, this includes turns
+after 1,000 once Verdict verifies their order and event ownership. An exact
+turn link opens its page. **Analyze turn** links to the saved events, including
+those outside the recent sample. These additional turns are for inspection
+only. The run summary and timeline still describe the original prefix, and
+the extra turns are unavailable for evaluation. If the history is incomplete
+or fails verification, the browser shows how many turns were counted and how
+many can be opened. **Last available** takes you to the end of that prefix.
+
+A saved Insights analysis
 uses the verified retained events and turns when the total expansion fits its
 5,000 additional-row scan budget. A source that fails the proof or exceeds
 that analysis budget remains partial in Insights, without a whole-run outcome

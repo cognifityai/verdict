@@ -5802,6 +5802,29 @@ test("an exact turn link requests its page and opens the selected turn", async (
   assert.match(textOf(focused), /Synthetic update/);
   assert.match(textOf(focused), /latest 12 messages, earlier omissions marked, bounded to 4 KB/);
   assert.match(textOf(focused), /do not prove the user saw an update/);
+  const pager = findAll(tree, (node) => node.type?.name === "TurnPager")[0];
+  const moves = [];
+  const paging = { ...pager.props, onPage: (...args) => moves.push(args),
+    page: { available: 1001, offset: 0, shown: 20, limit: 20, truncated: true } };
+  const controls = render(pager.type, createHooks(), paging);
+  findAll(controls, (node) => node.type === "button" && textOf(node) === "Latest")[0].props.onClick();
+  const form = findAll(controls, (node) => node.type === "form")[0];
+  for (const valueAsNumber of [0, 1002, 54, 1.5]) {
+    form.props.onSubmit({ preventDefault() {}, currentTarget: { elements: { position: { valueAsNumber } } } });
+  }
+  assert.deepEqual(moves, [[1000, 1001], [40, 54]]);
+  const gap = render(pager.type, createHooks(), { ...paging,
+    page: { ...paging.page, available: 1000, sourceTurns: 1001 } });
+  assert.match(textOf(gap), /Only the first\s+1000\s+have verified details/);
+  assert.match(textOf(gap), /Last available/);
+  const retained = render(detail.type, createHooks(), { ...detail.props,
+    onEvaluateTurn() {}, detail: { ...detail.props.detail, data: { ...detail.props.detail.data,
+      turns: [{ ...detail.props.detail.data.turns[1], retainedOnly: true }] } } });
+  const saved = findAll(retained, (node) => node.type === "details" && node.props.id === "verdict-focused-turn")[0];
+  assert.match(textOf(saved), /Turn evaluations are unavailable/);
+  assert.doesNotMatch(textOf(saved), /Evaluate this turn in Lab/);
+  assert.equal(findAll(saved, (node) => node.type?.name === "FollowupReview").length, 0);
+  assert.equal(findAll(saved, (node) => node.type?.name === "TurnAnalysis").length, 1);
   const reviewTree = render(detail.type, createHooks(), {
     ...detail.props, followupReview: true,
   });
@@ -8227,6 +8250,24 @@ test("reviewing an open issue refreshes the first page before further paging", a
   tree = render(ui.IssueInbox, hooks, props);
   assert.match(textOf(tree), /run-50/);
   assert.equal(findAll(tree, (node) => node.type === "button" && textOf(node) === "Load more issues").length, 0);
+});
+
+test("Turn analysis opens a retained result using its recorded revision", async () => {
+  const ui = await loadUiModule();
+  const hooks = createEffectHooks();
+  const requests = deferredFetches();
+  const opened = [];
+  const props = { url: "/api/runs", runId: "run-a", turnId: "turn-a",
+    onOpenRecentEvent(link) { opened.push(link); } };
+  let tree = render(ui.TurnAnalysis, hooks, props);
+  hooks.flushEffects();
+  findAll(tree, (node) => node.type === "button" && textOf(node) === "Analyze turn")[0].props.onClick();
+  await resolveJson(requests[0], { eventCoverage: { complete: true },
+    actions: [{ eventId: "a", label: "read", resultEventId: "b" }], reviewSignals: [],
+    eventRevisions: { a: "first", b: "second" } });
+  tree = render(ui.TurnAnalysis, hooks, props);
+  findAll(tree, (node) => node.type === "button" && textOf(node) === "open matched result")[0].props.onClick();
+  assert.deepEqual(opened, [{ runId: "run-a", turnId: "turn-a", eventId: "b", revision: "second" }]);
 });
 
 test("Turn analysis loads only on click, links evidence, and ignores stale responses", async () => {

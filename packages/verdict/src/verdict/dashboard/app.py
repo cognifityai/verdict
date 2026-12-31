@@ -1539,9 +1539,8 @@ def build_agent_run_detail(
         shown = page["events"]
         shown_turns = [agent_turn_from_row(turn) for turn in page["turns"]]
         turn_judgments = {}
-        local_revision = agent_evidence_queries.local_revisions(
-            session, tenant, (run_id,),
-        ).get(run_id)
+        local_revision = page["revision"]
+        canonical_shown = max(0, page["prefixTurns"] - page["turnOffset"])
         last_turn = session.execute(
             "SELECT MAX(sequence) AS sequence FROM agent_turns "
             "WHERE tenant_id=? AND run_id=?", (tenant, run_id),
@@ -1551,7 +1550,7 @@ def build_agent_run_detail(
             session, tenant, run_id,
         )
         eligible_turns = [
-            turn for turn in shown_turns
+            turn for turn in shown_turns[:canonical_shown]
             if turn_evidence_reason(turn) is None
             and (first_capture_limit is None or turn.sequence < first_capture_limit)
             and not local_scope_partial(
@@ -1761,7 +1760,14 @@ def build_agent_run_detail(
                 "truncated": resolved_event_offset + len(shown) < available,
             },
         }
-        for row, turn, item in zip(page["turns"], shown_turns, detail["turns"], strict=True):
+        if local_revision and local_revision.source_turn_count is not None:
+            detail["turnPage"]["sourceTurns"] = local_revision.source_turn_count
+        for index, (row, turn, item) in enumerate(
+            zip(page["turns"], shown_turns, detail["turns"], strict=True)
+        ):
+            if index >= canonical_shown:
+                item["retainedOnly"] = True
+                continue
             peak = safe_input_peak(row.get("local_peak_input_tokens"), turn)
             if peak is not None:
                 item["tokenUsage"]["peakInputContextTokens"] = peak
@@ -2172,15 +2178,24 @@ def build_recent_local_sample(
                     raise KeyError("stale_revision")
                 sample["focusedEvent"] = deepcopy(current)
                 sample["historicalFocusedEvent"] = False
+        # An exact link from a retained turn can fall outside the newest
+        # sample even when both were recorded in the same revision.
+        retained = None
         if (current is None and revision is not None and event_id is not None
-                and sample.get("sourceRevision") != revision):
+                and sample.get("schema") == "local-recent-window-v2"):
             retained = session.execute(
                 "SELECT * FROM local_recent_event_facts WHERE tenant_id=? AND run_id=? "
                 "AND turn_id=? AND event_id=? AND first_seen_revision=?",
                 (tenant, run_id, turn_id, event_id, revision),
             ).fetchone()
-            if retained is None:
+            if retained is None and sample.get("sourceRevision") != revision:
                 raise KeyError("stale_revision")
+        if retained is not None and sample.get("sourceRevision") == revision:
+            try:
+                verified_local_positions(session, tenant, run_id)
+            except (KeyError, ValueError, RuntimeError):
+                retained = None
+        if retained is not None:
             sample["focusedEvent"] = {
                 "sourceOrdinal": retained["source_ordinal"],
                 "eventId": retained["event_id"], "turnId": retained["turn_id"],
@@ -2301,7 +2316,7 @@ def build_agent_turn_analysis(
                 raise RuntimeError("invalid local tail turn") from exc
             available = sum(position[2] == turn_id for position in positions)
             rows = list(session.execute(
-                "SELECT event_id,event_type,status,provenance,attributes_json "
+                "SELECT event_id,event_type,status,provenance,attributes_json,first_seen_revision "
                 "FROM local_recent_event_facts WHERE tenant_id=? AND run_id=? "
                 "AND turn_id=? ORDER BY sequence,event_id LIMIT ?",
                 (tenant, run_id, turn_id, MAX_TURN_ANALYSIS_EVENTS + 1),
@@ -2311,11 +2326,15 @@ def build_agent_turn_analysis(
             events = [{**row, "attributes": _dashboard_agent_event_attributes(
                 row["event_type"], row["attributes_json"],
             )} for row in rows[:MAX_TURN_ANALYSIS_EVENTS]]
-            return analyze_turn_events(
+            report = analyze_turn_events(
                 run_id=run_id, turn_id=turn_id, rows=events,
                 available=available, request_state=request_state,
                 response_state=response_state,
             )
+            report["eventRevisions"] = {
+                event["event_id"]: event["first_seen_revision"] for event in events
+            }
+            return report
         last_turn = session.execute(
             "SELECT MAX(sequence) AS sequence FROM agent_turns "
             "WHERE tenant_id=? AND run_id=?", (tenant, run_id),

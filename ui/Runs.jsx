@@ -685,7 +685,7 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
         </div>}
       </div>}
       {historicalEvent && <div className="border p-2" style={{ borderColor: color.amber }}>
-        <p>Retained event from an earlier source revision. It is outside the current recent window.</p>
+        <p>This recorded event is outside the current recent window.</p>
         <details ref={recentEventRef} open className="mt-2"><summary>Source event #{historicalEvent.sourceOrdinal + 1} · {historicalEvent.type.replaceAll("_", " ")} · {historicalEvent.status}</summary>
           <pre className="text-xs mt-2 whitespace-pre-wrap break-all">{JSON.stringify(historicalEvent.attributes, null, 2)}</pre>
         </details>
@@ -719,7 +719,44 @@ function RecentLocalEvents({ url, runId, recentReference = null, onOpenRecentEve
   </section>;
 }
 
+function TurnPager({ page, onPage }) {
+  const { offset, shown, available, limit, sourceTurns, truncated } = page;
+  const pageFor = (position) => Math.floor((position - 1) / limit) * limit;
+  return <nav aria-label="Turn pages" className="mt-3 text-xs" style={{ color: color.sub }}>
+    {sourceTurns > available && <p role="status" className="mb-2" style={{ color: color.amber }}>
+      Verdict counted {sourceTurns} turns. Only the first {available} have verified details here. The recent sample may include later activity.
+    </p>}
+    <div className="flex flex-wrap items-center gap-2">
+      <span>Showing {shown ? offset + 1 : 0}-{offset + shown} of {available} turns.</span>
+      {available > limit && <>
+        <button disabled={!offset} onClick={() => onPage(0)} className="border px-3 py-1">First</button>
+        <button disabled={!offset} onClick={() => onPage(Math.max(0, offset - limit))} className="border px-3 py-1">Previous</button>
+        <button disabled={!truncated} onClick={() => onPage(offset + limit)} className="border px-3 py-1">Next</button>
+        <button disabled={!truncated} onClick={() => onPage(pageFor(available), available)} className="border px-3 py-1">{sourceTurns > available ? "Last available" : "Latest"}</button>
+        <form className="flex items-center gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          const position = event.currentTarget.elements.position.valueAsNumber;
+          if (Number.isInteger(position) && position >= 1 && position <= available) onPage(pageFor(position), position);
+        }}>
+          <label>Go to turn <input type="number" name="position" min={1} max={available} required className="bg-transparent border px-2 py-1 w-20" /></label>
+          <button type="submit" className="border px-3 py-1">Go</button>
+        </form>
+      </>}
+    </div>
+  </nav>;
+}
+
 function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, otherAgentRunsVisible = false, onEventPage, onTurnPage, onFocusEvent, focusEventId, focusTurnId, followupReview = false, onOpenTrace, onEvaluateTurn, onDraftCase, onOpenRelatedRun, onBrowseRecordedGroup, turnEvaluatorInput, onTurnEvaluatorInput, turnEvaluatorFilter, onTurnEvaluatorFilter, recentReference = null, onOpenRecentEvent = null }) {
+  const [jump, setJump] = useState(null);
+  const page = detail.data?.turnPage;
+  const jumpedTurn = !focusTurnId && jump && page && !detail.loading
+    ? detail.data.turns[jump - 1 - page.offset]?.turnId : null;
+  const selectedTurnId = focusTurnId || jumpedTurn;
+  useEffect(() => {
+    if (jumpedTurn && typeof document !== "undefined") {
+      document.getElementById("verdict-focused-turn")?.scrollIntoView({ block: "start" });
+    }
+  }, [jumpedTurn]);
   if (!run) return null;
   const metrics = run.metrics || {};
   const sourceUsage = run.sourceTokenUsage || { totalTokens: null, state: "not_captured" };
@@ -849,22 +886,26 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
       {(run.scopedEvaluationEligible !== false || run.historicalAuditAvailable === true) && <ScopedEvaluate key={run.runId} root={url.replace(/\/api\/runs$/, "")} scope="run" runId={run.runId} auditOnly={run.scopedEvaluationEligible === false} />}
       <EvidenceSuitability suitability={run.scopedEvaluationSuitability} />
       {run.scopedEvaluationEligible === false && <p className="mt-3 text-xs" style={{ color: color.sub }}>Whole-run evaluation unavailable: {run.scopedEvaluationUnavailableReason?.replaceAll("_", " ") || "incomplete evidence"}. {run.historicalAuditAvailable === true ? "A historical audit, which reports this limitation, remains available." : "Open a turn or tool action to inspect smaller evidence."}</p>}
-      {onDraftCase && <button type="button" className="border px-3 py-2 mt-3 text-xs" disabled={detail.loading || !detail.data?.turns?.length}
+      {onDraftCase && <button type="button" className="border px-3 py-2 mt-3 text-xs" disabled={detail.loading || !detail.data?.turns?.some((turn) => !turn.retainedOnly)}
         onClick={() => {
-          const turn = detail.data.turns.find((item) => typeof item.request === "string" && item.request.trim() && !item.requestTruncated);
+          const turn = detail.data.turns.find((item) => !item.retainedOnly && typeof item.request === "string" && item.request.trim() && !item.requestTruncated);
           onDraftCase({ runId: run.runId, turnId: turn?.turnId || null, request: turn?.request || "", complete: Boolean(turn) });
         }}>Draft a reviewed case from this run…</button>}
       </details>
-      <details className="mt-6" open={focusTurnId ? true : undefined} defaultOpen={!focusedFinding}>
+      <details className="mt-6" open={Boolean(selectedTurnId || !focusedFinding)}>
         <summary className="cursor-pointer font-semibold">Turns and full event timeline</summary>
       <h2 className="font-semibold mt-6">Turns</h2>
       <div className="text-xs mt-1" style={{ color: color.sub }}>{turnEvaluatorFilter ? "Showing only this exact Turn evaluator." : `Showing the latest valid current Turn result among the ${detail.data?.turnEvaluationScope?.maxEvaluatorsPerTurn || 8} newest evaluator slots per Turn, if any. Older results require an exact evaluator fingerprint. Trace evaluator coverage above is separate.`}</div>
       <div className="flex flex-wrap gap-2 mt-2 items-center text-xs"><input aria-label="Exact Turn evaluator fingerprint" placeholder="Exact 64-character evaluator fingerprint" value={turnEvaluatorInput} onChange={(event) => onTurnEvaluatorInput(event.target.value)} className="border p-2 bg-transparent min-w-[200px] flex-1 font-mono" /><button className="border px-3 py-2" disabled={!/^[0-9a-f]{64}$/.test(turnEvaluatorInput)} onClick={() => onTurnEvaluatorFilter(turnEvaluatorInput)}>Show exact evaluator</button><button className="border px-3 py-2" disabled={!turnEvaluatorFilter} onClick={() => { onTurnEvaluatorInput(""); onTurnEvaluatorFilter(null); }}>Show latest</button></div>
+      {page && <TurnPager page={page} onPage={(offset, position = null) => {
+        setJump(position);
+        onTurnPage(offset);
+      }} />}
       <div className="mt-2 space-y-2">
         {(detail.data?.turns || []).map((turn) => (
-          <details key={`${turn.turnId}:${focusTurnId === turn.turnId || (!followupReview && turn.sequence === focusedSequence - 1)}`} id={focusTurnId === turn.turnId ? "verdict-focused-turn" : undefined} open={focusTurnId === turn.turnId || (!followupReview && turn.sequence === focusedSequence - 1) ? true : undefined} className="border p-3" style={{ borderColor: color.border }}>
+          <details key={`${turn.turnId}:${selectedTurnId === turn.turnId || (!followupReview && turn.sequence === focusedSequence - 1)}`} id={selectedTurnId === turn.turnId ? "verdict-focused-turn" : undefined} open={selectedTurnId === turn.turnId || (!followupReview && turn.sequence === focusedSequence - 1) ? true : undefined} className="border p-3" style={{ borderColor: color.border }}>
             <summary className="text-sm cursor-pointer">Turn {turn.sequence + 1} · {turn.status}</summary>
-            {turn.sequence > 0 && <FollowupReview root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId}
+            {!turn.retainedOnly && turn.sequence > 0 && <FollowupReview root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId}
               autoOpen={followupReview && focusTurnId === turn.turnId} />}
             <div className="mt-3 text-xs" style={{ color: color.sub }}>
               <div>Request ({turn.requestState}{turn.requestTruncated ? ", bounded preview" : ""}): {turn.request ?? "not available"}</div>
@@ -875,18 +916,21 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
               <div className="mt-2" style={{ whiteSpace: "pre-wrap" }}>Recorded progress ({turn.progress == null ? "not captured for this turn" : !turn.progress ? "empty recorded field" : run.sourceKind === "codex" ? "latest 12 messages, earlier omissions marked, bounded to 4 KB" : run.sourceKind === "verdict_sdk" ? "supplied by application, bounded to 4 KB" : "source supplied, bounded to 4 KB"}): {turn.progress || "—"}</div>
               <div className="mt-1">These source records do not prove the user saw an update or that no other update occurred.</div>
               <div className="mt-2">Source-reported token usage: {turnTokenSummary(turn.tokenUsage)}</div>
-              <div className="mt-2">{turnEvaluatorFilter ? "Exact Turn evaluation" : "Latest valid current Turn evaluation (bounded)"}: {turn.evaluation ? `${turn.evaluation.status} · ${turn.evaluation.rubricName}/${turn.evaluation.rubricVersion} · ${turn.evaluation.judgeModels?.join(", ")} · ${turn.evaluation.toolEvidence === "counts_v1" ? "recorded tool counts included" : turn.evaluation.nextMessageEvidence === "next_user_message_v1" ? "judged with the user's next message" : "tool counts not included in this judgment"} · evaluator ${turn.evaluation.evaluatorFingerprint} · ${turn.evaluation.dimensions.map((d) => `${d.name}: ${d.verdict}`).join(" · ") || "no scores"}` : "No current native Turn result for this scope"}</div>
-              <EvaluatorDefinition status={turn.evaluation?.definitionStatus} definition={turn.evaluation?.evaluatorDefinition} />
-              {turn.evaluation?.toolEvidence === "counts_v1" && turn.evaluation.toolCounts && <div className="text-xs mt-1" style={{ color: color.sub }}>Recorded tool events: {turn.evaluation.toolCounts.calls} calls · {turn.evaluation.toolCounts.results} results · {turn.evaluation.toolCounts.errorResults} reported errors · {turn.evaluation.toolCounts.unknownResults} unknown outcomes. Direct dispatch origins: {turn.evaluation.toolCounts.mcpCalls} MCP · {turn.evaluation.toolCounts.applicationCalls} application · {turn.evaluation.toolCounts.providerHostedCalls} provider-hosted · {turn.evaluation.toolCounts.originNotCapturedCalls} not captured · {turn.evaluation.toolCounts.originUnusableCalls} unusable. Origin labels describe only the producer-recorded outer dispatch boundary; they do not verify unobserved downstream services, protocols, sources, or claims.</div>}
+              {turn.retainedOnly ? <p className="mt-2">Recorded beyond the run overview. You can analyze the saved events here. Turn evaluations are unavailable.</p> : <>
+                <div className="mt-2">{turnEvaluatorFilter ? "Exact Turn evaluation" : "Latest valid current Turn evaluation (bounded)"}: {turn.evaluation ? `${turn.evaluation.status} · ${turn.evaluation.rubricName}/${turn.evaluation.rubricVersion} · ${turn.evaluation.judgeModels?.join(", ")} · ${turn.evaluation.toolEvidence === "counts_v1" ? "recorded tool counts included" : turn.evaluation.nextMessageEvidence === "next_user_message_v1" ? "judged with the user's next message" : "tool counts not included in this judgment"} · evaluator ${turn.evaluation.evaluatorFingerprint} · ${turn.evaluation.dimensions.map((d) => `${d.name}: ${d.verdict}`).join(" · ") || "no scores"}` : "No current native Turn result for this scope"}</div>
+                <EvaluatorDefinition status={turn.evaluation?.definitionStatus} definition={turn.evaluation?.evaluatorDefinition} />
+                {turn.evaluation?.toolEvidence === "counts_v1" && turn.evaluation.toolCounts && <div className="text-xs mt-1" style={{ color: color.sub }}>Recorded tool events: {turn.evaluation.toolCounts.calls} calls · {turn.evaluation.toolCounts.results} results · {turn.evaluation.toolCounts.errorResults} reported errors · {turn.evaluation.toolCounts.unknownResults} unknown outcomes. Direct dispatch origins: {turn.evaluation.toolCounts.mcpCalls} MCP · {turn.evaluation.toolCounts.applicationCalls} application · {turn.evaluation.toolCounts.providerHostedCalls} provider-hosted · {turn.evaluation.toolCounts.originNotCapturedCalls} not captured · {turn.evaluation.toolCounts.originUnusableCalls} unusable. Origin labels describe only the producer-recorded outer dispatch boundary; they do not verify unobserved downstream services, protocols, sources, or claims.</div>}
+              </>}
             </div>
-            <TurnAnalysis key={`${run.runId}:${turn.turnId}`} url={url} runId={run.runId} turnId={turn.turnId} onFocusEvent={onFocusEvent} />
-            <VerifyCodingTask key={JSON.stringify([run.runId, turn.turnId, turn.startedAt, turn.request, turn.response])} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId} />
-            <EvidenceExplain root={url.replace(/\/api\/runs$/, "")} scope="turn" runId={run.runId} turnId={turn.turnId} />
-            {turn.sequence > 0 && <ScopedEvaluate root={url.replace(/\/api\/runs$/, "")} scope="turn_window" runId={run.runId} turnId={turn.turnId} />}
-            {onEvaluateTurn && <button type="button" className="border px-3 py-2 mt-2 text-xs" onClick={() => onEvaluateTurn(run.runId, turn.turnId)}>Evaluate this turn in Lab…</button>}
+            <TurnAnalysis key={`${run.runId}:${turn.turnId}`} url={url} runId={run.runId} turnId={turn.turnId} onFocusEvent={onFocusEvent} onOpenRecentEvent={onOpenRecentEvent} />
+            {!turn.retainedOnly && <>
+              <VerifyCodingTask key={JSON.stringify([run.runId, turn.turnId, turn.startedAt, turn.request, turn.response])} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId} />
+              <EvidenceExplain root={url.replace(/\/api\/runs$/, "")} scope="turn" runId={run.runId} turnId={turn.turnId} />
+              {turn.sequence > 0 && <ScopedEvaluate root={url.replace(/\/api\/runs$/, "")} scope="turn_window" runId={run.runId} turnId={turn.turnId} />}
+              {onEvaluateTurn && <button type="button" className="border px-3 py-2 mt-2 text-xs" onClick={() => onEvaluateTurn(run.runId, turn.turnId)}>Evaluate this turn in Lab…</button>}
+            </>}
           </details>
         ))}
-        {detail.data?.turnPage && <div className="flex items-center justify-between gap-2 text-xs" style={{ color: color.sub }}><span>Showing {detail.data.turnPage.shown ? detail.data.turnPage.offset + 1 : 0}-{detail.data.turnPage.offset + detail.data.turnPage.shown} of {detail.data.turnPage.available} turns.</span><span className="flex gap-2"><button disabled={detail.data.turnPage.offset === 0} onClick={() => onTurnPage(Math.max(0, detail.data.turnPage.offset - detail.data.turnPage.limit))} className="border px-3 py-1">Previous</button><button disabled={!detail.data.turnPage.truncated} onClick={() => onTurnPage(detail.data.turnPage.offset + detail.data.turnPage.limit)} className="border px-3 py-1">Next</button></span></div>}
       </div>
       <h2 className="font-semibold mt-6">Execution timeline</h2>
       {detail.data?.producerCount > 1 && <div className="text-xs mt-1" style={{ color: color.sub }}>Events are placed by timestamp. Sequence is authoritative only within each named producer.</div>}
@@ -980,7 +1024,7 @@ export function FollowupReview({ root, runId, turnId, autoOpen = false }) {
   </div>;
 }
 
-export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
+export function TurnAnalysis({ url, runId, turnId, onFocusEvent, onOpenRecentEvent }) {
   const [view, setView] = useState({ open: false, loading: false, error: null, data: null });
   const request = React.useRef(null);
   useEffect(() => () => request.current?.abort(), [runId, turnId]);
@@ -1001,6 +1045,11 @@ export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
       });
   };
   const data = view.data;
+  function openEvent(eventId) {
+    const revision = data.eventRevisions?.[eventId];
+    if (revision && onOpenRecentEvent) onOpenRecentEvent({ runId, revision, turnId, eventId });
+    else onFocusEvent(eventId);
+  }
   return <div className="mt-3 border-t pt-3 text-xs" style={{ borderColor: color.border }}>
     <div className="flex flex-wrap gap-2 items-center">
       <button className="border px-3 py-2" onClick={() => {
@@ -1020,16 +1069,16 @@ export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
         <div>
           <div className="font-semibold" style={{ color: color.text }}>Observed actions</div>
           {data.actions.length ? <ol className="mt-1 space-y-1">{data.actions.map((action) => <li key={action.eventId}>
-            <button className="underline text-left" onClick={() => onFocusEvent(action.eventId)}>{action.label}</button>
-            {action.resultEventId && <> · <button className="underline" onClick={() => onFocusEvent(action.resultEventId)}>open matched result</button></>}
+            <button className="underline text-left" onClick={() => openEvent(action.eventId)}>{action.label}</button>
+            {action.resultEventId && <> · <button className="underline" onClick={() => openEvent(action.resultEventId)}>open matched result</button></>}
           </li>)}</ol> : <p style={{ color: color.sub }}>No tool, command, delegation, or retry action was captured.</p>}
           {data.actionsTruncated && <p style={{ color: color.amber }}>More actions are recorded than shown here.</p>}
         </div>
         <div>
           <div className="font-semibold" style={{ color: color.text }}>What to review</div>
-          {data.decisionReview?.map((item) => <p key={item.eventId} className="mt-1" style={{ color: color.amber }}><button className="underline text-left" onClick={() => onFocusEvent(item.eventId)}>{item.label}</button></p>)}
+          {data.decisionReview?.map((item) => <p key={item.eventId} className="mt-1" style={{ color: color.amber }}><button className="underline text-left" onClick={() => openEvent(item.eventId)}>{item.label}</button></p>)}
           {data.reviewSignals.length ? <ul className="mt-1 space-y-1">{data.reviewSignals.map((signal) => <li key={signal.eventId}>
-            <button className="underline text-left" onClick={() => onFocusEvent(signal.eventId)}>{signal.label}</button>
+            <button className="underline text-left" onClick={() => openEvent(signal.eventId)}>{signal.label}</button>
           </li>)}</ul> : <p style={{ color: color.sub }}>No failure signal in the events shown. This does not establish task success.</p>}
           {data.signalsTruncated && <p style={{ color: color.amber }}>More failure signals are recorded than shown here.</p>}
         </div>
