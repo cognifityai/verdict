@@ -333,9 +333,10 @@ def hash_file_prefix(path: Path, size: int) -> str:
 
 def verify_source_revision(
     path: Path, candidate: LocalSourceRevision, prior: LocalSourceRevision | None,
-) -> bool:
-    """Verify source bytes; return whether a compatible larger rewrite needs proof."""
+) -> tuple[bool, bool]:
+    """Return whether retained content needs checking and whether prior bytes are proven."""
     compatible_rewrite = False
+    archive_transition = False
     if prior is not None:
         same_revision = (candidate.full_bytes == prior.full_bytes
                          and candidate.full_sha256 == prior.full_sha256)
@@ -369,13 +370,16 @@ def verify_source_revision(
         raise ValueError("local_source_changed")
     if hash_file_prefix(path, candidate.full_bytes) != candidate.full_sha256:
         raise ValueError("local_source_changed")
-    return compatible_rewrite
+    # Archiving changes the physical bytes, but a matching decoded prefix
+    # carries the same usage evidence as a verified append.
+    return compatible_rewrite, prior is not None and (not compatible_rewrite or archive_transition)
 
 
 def verify_retained_local_evidence(
     previous: AgentRunBundle | None,
     candidate: AgentRunBundle,
     *,
+    verified_prefix: bool,
     require_recorded_content: bool = False,
     local_source: str | None = None,
     legacy_turn_previews: Mapping[str, tuple[str | None, str | None]] | None = None,
@@ -394,10 +398,11 @@ def verify_retained_local_evidence(
         new_turns = {turn.turn_id: turn for turn in candidate.turns}
         for old_turn in previous.turns:
             new_turn = new_turns[old_turn.turn_id]
-            # The call may fall outside both stored event windows. A generic
-            # merge would silently copy its old total into the new checkpoint.
-            if candidate.session.source_kind == "claude-code" and any(
-                getattr(old_turn, key) is not None and getattr(new_turn, key) is None
+            # Legacy snapshots and rewrites cannot silently discard prior facts.
+            if (local_source is None or not verified_prefix) and any(
+                getattr(old_turn, key) is not None
+                and (getattr(new_turn, key) is None
+                     or getattr(new_turn, key) < getattr(old_turn, key))
                 for key in _TURN_TOKEN_FIELDS
             ):
                 raise ValueError("local_source_conflict")
@@ -411,7 +416,7 @@ def verify_retained_local_evidence(
                 raise ValueError("previously captured content is absent")
             merge_agent_turn(
                 old_turn, new_turn,
-                replace_progress=candidate.session.source_kind == "codex",
+                local_source=local_source,
                 legacy_preview=(legacy_turn_previews or {}).get(old_turn.turn_id),
                 clear_local_request=old_turn.turn_id in automatic_turn_ids,
             )

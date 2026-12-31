@@ -8,6 +8,9 @@ the product is refined.
 
 ### Fixed
 
+- Refresh turn usage as a unit on verified local rescans so a partial
+  update cannot mix new counts with an earlier total.
+
 - Stream larger plain and compressed Codex histories with bounded record,
   payload and event budgets. Cancellation can interrupt a large read.
 - Ignore verified Claude Code message replays and reconcile ordered output

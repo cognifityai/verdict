@@ -39,8 +39,10 @@ For a single provider response, matching request and model identities,
 stable input and cache counts, ordered timestamps and nondecreasing output
 can establish a final output count at a terminal stop. A duplicate terminal
 snapshot must agree. A fresh import with conflicting counts leaves usage
-unavailable. Verdict rejects a rescan that would lose a recorded call or
-turn count and keeps the previous checkpoint. An open turn can
+unavailable. A verified local rescan replaces all usage fields for each turn
+together. A missing total stays unavailable even when individual counts
+are known. Conflicting changes to a retained model call or its evidence
+links still reject the rescan and keep the previous checkpoint. An open turn can
 show recorded components without a final total. A replayed stop cannot
 finish a later turn. Incompatible stored event identities require a clean
 import into a separate database.

@@ -12,6 +12,7 @@ from hashlib import sha256
 from typing import Any
 
 from verdict.evidence import (
+    _TURN_TOKEN_FIELDS,
     AgentCaptureBatch,
     AgentEvent,
     AgentEventType,
@@ -555,7 +556,7 @@ def merge_agent_turn(
     incoming: AgentTurn,
     *,
     legacy_preview: tuple[str | None, str | None] | None = None,
-    replace_progress: bool = False,
+    local_source: str | None = None,
     clear_local_request: bool = False,
 ) -> AgentTurn:
     if current is None:
@@ -586,6 +587,16 @@ def merge_agent_turn(
         subject="turn response",
         legacy_projection=legacy_preview[1] if legacy_preview is not None else None,
     )
+    # An accepted local history describes the whole turn at one revision.
+    # Incremental producers can report individual counters later.
+    usage = {key: getattr(incoming, key) for key in _TURN_TOKEN_FIELDS}
+    basis = incoming.token_usage_basis
+    if local_source is None:
+        for key, value in usage.items():
+            usage[key] = _advance_count(
+                getattr(current, key), value, subject="turn " + key.replace("_", " ")
+            )
+        basis = _fill_optional(current.token_usage_basis, basis, subject="turn token usage basis")
     return AgentTurn(
         turn_id=current.turn_id,
         run_id=current.run_id,
@@ -611,35 +622,8 @@ def merge_agent_turn(
             incoming.response_state,
             has_content=response is not None,
         ),
-        input_tokens=_advance_count(
-            current.input_tokens, incoming.input_tokens, subject="turn input tokens"
-        ),
-        cached_input_tokens=_advance_count(
-            current.cached_input_tokens,
-            incoming.cached_input_tokens,
-            subject="turn cached input tokens",
-        ),
-        cache_write_input_tokens=_advance_count(
-            current.cache_write_input_tokens,
-            incoming.cache_write_input_tokens,
-            subject="turn cache-write input tokens",
-        ),
-        output_tokens=_advance_count(
-            current.output_tokens, incoming.output_tokens, subject="turn output tokens"
-        ),
-        reasoning_output_tokens=_advance_count(
-            current.reasoning_output_tokens,
-            incoming.reasoning_output_tokens,
-            subject="turn reasoning output tokens",
-        ),
-        total_tokens=_advance_count(
-            current.total_tokens, incoming.total_tokens, subject="turn total tokens"
-        ),
-        token_usage_basis=_fill_optional(
-            current.token_usage_basis,
-            incoming.token_usage_basis,
-            subject="turn token usage basis",
-        ),
+        **usage,
+        token_usage_basis=basis,
         request_truncated=(
             incoming.request_truncated
             if request == incoming.user_request_redacted != current.user_request_redacted
@@ -656,7 +640,7 @@ def merge_agent_turn(
         ),
         progress_redacted=(
             incoming.progress_redacted
-            if replace_progress and incoming.progress_redacted is not None
+            if local_source == "codex" and incoming.progress_redacted is not None
             else _extend_text(
                 current.progress_redacted, incoming.progress_redacted,
                 subject="turn progress",

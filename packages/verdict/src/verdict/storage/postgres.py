@@ -1429,7 +1429,7 @@ class PostgresStorage:
                     merge_agent_turn(
                         current_turns.get(turn.turn_id),
                         turn,
-                        replace_progress=local_source == "codex",
+                        local_source=local_source,
                         clear_local_request=turn.turn_id in automatic_turn_ids,
                         legacy_preview=(
                             text_compatibility.turn_previews.get(turn.turn_id)
@@ -1893,7 +1893,9 @@ class PostgresStorage:
                         dict(zip([column.name for column in cur.description], source_row,
                                  strict=True)) if source_row is not None else None
                     )
-                    rewritten = verify_source_revision(local_path, local_revision, prior)
+                    rewritten, verified_prefix = verify_source_revision(
+                        local_path, local_revision, prior,
+                    )
                     cur.execute(
                         "SELECT event_id FROM local_recent_event_facts "
                         "WHERE tenant_id=%s AND run_id=%s",
@@ -1915,6 +1917,7 @@ class PostgresStorage:
                         )
                         verify_retained_local_evidence(
                             previous[0] if previous else None, capture,
+                            verified_prefix=verified_prefix,
                             require_recorded_content=rewritten, local_source=local_source,
                             legacy_turn_previews=(
                                 text_compatibility.turn_previews

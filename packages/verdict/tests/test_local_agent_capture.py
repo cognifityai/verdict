@@ -5,7 +5,7 @@ import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
@@ -2869,15 +2869,10 @@ def test_peak_input_does_not_mix_new_calls_with_retained_totals(tmp_path: Path, 
     }}
     with path.open("a") as handle:
         handle.write(json.dumps(new) + "\n")
-    database = str(tmp_path / "capture.db")
-    with closing(SQLiteStorage(database)) as storage:
-        rejected = capture_local_agents(storage, tenant_id="local", claude_root=tmp_path)
-        assert rejected.skip_reasons == {"local_source_conflict": 1}
-        [bundle] = storage.list_agent_run_bundles("local")
-    [rescanned] = build_agent_run_detail(
-        database, tenant="local", run_id=bundle.run.run_id,
-    )["turns"]
-    assert rescanned["tokenUsage"] == original["tokenUsage"]
+    [rescanned] = _input_detail(tmp_path)
+    assert rescanned["tokenUsage"]["inputTokens"] == 12 + additional["input_tokens"]
+    assert rescanned["tokenUsage"]["totalTokens"] is None
+    assert rescanned["tokenUsage"]["peakInputContextTokens"] == max(36, additional["input_tokens"] + 2)
 
     # Completing the new response makes the whole snapshot usable again.
     final = {**new, "uuid": "next-output", "message": {
