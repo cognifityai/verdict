@@ -45,7 +45,10 @@ def verified_local_positions(
         (tenant, run_id, tenant, run_id),
     ))
     if (len(turns) != turn_count
-            or sum(not turn["tail"] for turn in turns) != source["local_v1_turn_count"]
+            or type(source["local_v1_turn_count"]) is not int
+            or not 0 <= source["local_v1_turn_count"] <= turn_count
+            or any(bool(turn["tail"]) != (n >= source["local_v1_turn_count"])
+                   for n, turn in enumerate(turns))
             or [turn["sequence"] for turn in turns] != list(range(turn_count))
             or len({turn["turn_id"] for turn in turns}) != turn_count):
         raise RuntimeError("invalid local history turns")
@@ -53,9 +56,12 @@ def verified_local_positions(
         if turn["tail"]:
             try:
                 payload = json.loads(turn["payload_json"])
-            except (TypeError, ValueError) as exc:
+                if not isinstance(payload, dict):
+                    raise ValueError("invalid turn payload")
+                agent_turn_from_row(payload)
+            except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
                 raise RuntimeError("invalid local tail turn") from exc
-            if (not isinstance(payload, dict) or payload.get("run_id") != run_id
+            if (payload.get("run_id") != run_id
                     or payload.get("turn_id") != turn["turn_id"]
                     or payload.get("sequence") != turn["sequence"]
                     or payload.get("started_at") != str(turn["started_at"])):

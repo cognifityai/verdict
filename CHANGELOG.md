@@ -13,6 +13,8 @@ the product is refined.
 - Ignore verified Claude Code message replays and reconcile ordered output
   snapshots across turns, events and linked traces. Preserve previously
   linked evidence when a clean import is required.
+- Browse verified local turns beyond the first 1,000 in Investigation, open
+  their recorded events and see when later turns are unavailable.
 
 ## [0.1.0b10] - 2026-12-23
 
