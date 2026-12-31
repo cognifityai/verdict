@@ -142,6 +142,31 @@ or task failure. Recorded command exit codes and test failure counts must be
 actual integers; malformed historical boolean values do not create failure
 findings or recurring notices.
 
+### Codex tool evidence
+
+**Analyze turn** labels a recorded MCP action with the server and tool.
+The call keeps its original `tool_name` and adds `tool_origin=mcp` and
+`mcp_server`. A matched result carries the server too. Verdict uses explicit
+MCP namespaces and typed completions. A short name alone cannot identify
+the server.
+
+The importer matches completion IDs inside the same run and turn. It reads
+command exit codes and MCP error flags, including completions that arrive
+after the turn ends. It recognizes terminal script and process headers on
+the corresponding Codex tools. A running process or a word like “failed”
+inside ordinary output is insufficient. An exit code on a tool result
+belongs to that operation. It cannot establish task failure or wasted work.
+
+After a turn closes, independent MCP operations and failed inner commands
+can appear as separate metadata events. Their arguments, command text and
+output are not copied from completion records. A successful wrapper keeps
+its own outcome. Successful inner commands without a matching tool call are
+not added, so these events cannot measure the overall command failure rate.
+Conflicting IDs, incomplete records and capture limits can leave gaps.
+[Rescanning older histories](ONBOARDING.md) preserves saved evidence positions.
+
+### Reviewing follow-ups
+
 Investigation's **Review recent follow-ups** list starts with the 20 newest
 adjacent Turns with an answered prior Turn and an ended follow-up request from
 the same recorded run. The later answer may be missing. It includes short

@@ -8,6 +8,10 @@ the product is refined.
 
 ### Fixed
 
+- Show Codex script failures, process exits and failed inner commands in
+  captured turns. Identify MCP servers when the history provides them and
+  link recorded errors to their tool results.
+
 - Stream larger plain and compressed Codex histories with bounded record,
   payload and event budgets. Cancellation can interrupt a large read.
 - Ignore verified Claude Code message replays and reconcile ordered output
