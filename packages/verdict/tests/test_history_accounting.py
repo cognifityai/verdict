@@ -509,7 +509,8 @@ def test_codex_rescan_replaces_all_usage_from_the_verified_turn(tmp_path, store,
         assert not target.list_agent_run_bundles("other")
 
 
-def test_rescan_replaces_partial_counts_and_recovers_in_run_detail(tmp_path):
+@pytest.mark.parametrize("archive", [False, True])
+def test_rescan_replaces_partial_counts_and_recovers_in_run_detail(tmp_path, archive):
     def snapshot(i, **usage):
         return _row("event_msg", i, payload={"type": "token_count", "info": {
             "last_token_usage": usage, "total_token_usage": usage,
@@ -524,7 +525,15 @@ def test_rescan_replaces_partial_counts_and_recovers_in_run_detail(tmp_path):
         if total is not None:
             fields["total_tokens"] = total
         rows.append(snapshot(i, **fields))
-        path.write_bytes(_encode(rows))
+        if archive and i == 3:
+            path.unlink()
+            path = path.with_suffix(".jsonl.zst")
+            path.write_bytes(zstandard.ZstdCompressor().compress(_encode(rows)))
+        elif archive and i == 4:
+            with path.open("ab") as handle:
+                handle.write(zstandard.ZstdCompressor().compress(_encode(rows[-1:])))
+        else:
+            path.write_bytes(_encode(rows))
         with ExitStack() as stack:
             store = SQLiteStorage(db)
             stack.callback(store.close)
@@ -555,3 +564,24 @@ def test_incremental_producer_has_no_local_snapshot_authority(tmp_path, store):
     assert saved.turns[0].total_tokens == 17
     with pytest.raises(ValueError, match="cannot decrease"):
         service.capture(replace(bundle, turns=(replace(turn, total_tokens=16),)), traces=traces)
+
+
+def test_pre_checkpoint_codex_import_advances_rolling_progress(tmp_path, store):
+    from verdict.capture import AgentCaptureService
+
+    rows = [_row("session_meta", 0, payload={"id": "sample"}),
+            _row("event_msg", 1, payload={"type": "task_started", "turn_id": "first"})]
+    rows.extend(_row("response_item", i, payload={
+        "type": "message", "role": "assistant", "phase": "commentary",
+        "content": [{"type": "output_text", "text": f"Update {i}"}],
+    }) for i in range(2, 15))
+    path = tmp_path / "sample.jsonl"
+    path.write_bytes(_encode(rows[:-1]))
+    seed = InMemoryStorage()
+    assert local.capture_local_agents(seed, tenant_id="a", codex_root=tmp_path).stored == 1
+    [before] = seed.list_agent_run_bundles("a")
+    AgentCaptureService(store).capture(before)
+    path.write_bytes(_encode(rows))
+    assert local.capture_local_agents(store, tenant_id="a", codex_root=tmp_path).stored == 1
+    [after] = store.list_agent_run_bundles("a")
+    assert "Update 14" in after.turns[0].progress_redacted

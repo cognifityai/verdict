@@ -154,7 +154,7 @@ def verified_merge_source(
         if existing and isinstance(candidate, _ReplayRevision):
             raise ValueError("local_source_reprojection_required")
         return None
-    return None if existing and prior is None else source
+    return source
 
 
 def revision_from_row(row: Mapping[str, object] | None) -> LocalSourceRevision | None:
@@ -333,9 +333,10 @@ def hash_file_prefix(path: Path, size: int) -> str:
 
 def verify_source_revision(
     path: Path, candidate: LocalSourceRevision, prior: LocalSourceRevision | None,
-) -> bool:
-    """Verify source bytes; return whether a compatible larger rewrite needs proof."""
+) -> tuple[bool, bool]:
+    """Return whether retained content needs checking and whether prior bytes are proven."""
     compatible_rewrite = False
+    archive_transition = False
     if prior is not None:
         same_revision = (candidate.full_bytes == prior.full_bytes
                          and candidate.full_sha256 == prior.full_sha256)
@@ -369,13 +370,16 @@ def verify_source_revision(
         raise ValueError("local_source_changed")
     if hash_file_prefix(path, candidate.full_bytes) != candidate.full_sha256:
         raise ValueError("local_source_changed")
-    return compatible_rewrite
+    # Archiving changes the physical bytes, but a matching decoded prefix
+    # carries the same usage evidence as a verified append.
+    return compatible_rewrite, prior is not None and (not compatible_rewrite or archive_transition)
 
 
 def verify_retained_local_evidence(
     previous: AgentRunBundle | None,
     candidate: AgentRunBundle,
     *,
+    verified_prefix: bool,
     require_recorded_content: bool = False,
     local_source: str | None = None,
     legacy_turn_previews: Mapping[str, tuple[str | None, str | None]] | None = None,
@@ -395,7 +399,7 @@ def verify_retained_local_evidence(
         for old_turn in previous.turns:
             new_turn = new_turns[old_turn.turn_id]
             # Legacy snapshots and rewrites cannot silently discard prior facts.
-            if (local_source is None or require_recorded_content) and any(
+            if (local_source is None or not verified_prefix) and any(
                 getattr(old_turn, key) is not None
                 and (getattr(new_turn, key) is None
                      or getattr(new_turn, key) < getattr(old_turn, key))

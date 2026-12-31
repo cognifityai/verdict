@@ -438,7 +438,7 @@ class InMemoryStorage:
                 if local_path is None or not isinstance(capture, AgentRunBundle):
                     raise ValueError("local source path is required")
                 prior = self._local_source_revisions.get(source_key)
-                rewritten = verify_source_revision(
+                rewritten, verified_prefix = verify_source_revision(
                     local_path, local_revision, prior,
                 )
                 local_source = verified_merge_source(
@@ -450,6 +450,7 @@ class InMemoryStorage:
                 ):
                     verify_retained_local_evidence(
                         self._agent_bundle(tenant_id, capture.run.run_id), capture,
+                        verified_prefix=verified_prefix,
                         require_recorded_content=rewritten, local_source=local_source,
                         legacy_turn_previews=(
                             text_compatibility.turn_previews
