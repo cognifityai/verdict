@@ -1260,7 +1260,10 @@ def _parse_codex(
             if _repeated(payload, "namespace"):
                 server = None
             if call_id:
-                calls[call_id] = (name, server) if call_id not in calls else ("unknown", None)
+                # Repeated calls can agree on the tool kind even when they
+                # cannot be paired with a unique completion.
+                if calls.setdefault(call_id, (name, server)) != (name, server):
+                    calls[call_id] = ("unknown", None)
             attrs = {"tool_name": name, "call_id": call_id, "arguments": arguments}
             if server:
                 attrs.update(tool_origin="mcp", mcp_server=server)
