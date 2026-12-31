@@ -50,6 +50,13 @@ from verdict.normalized_evidence import CLAUDE_TERMINAL_STOPS, _LegacyLocalTextU
 from verdict.redaction import _safe_unicode, redact_structure
 from verdict.schema import Operation, Trace
 from verdict.storage.base import Storage
+from verdict.telemetry.codex_tools import (
+    Completion,
+    bounded_exit_code,
+    completion,
+    server_from_namespace,
+    terminal_header,
+)
 from verdict.telemetry.model import ImportContext, ImportSummary, MappingResult
 from verdict.telemetry.runner import ImportRunError, import_into_storage
 from verdict.telemetry.sources.codex import (
@@ -734,7 +741,7 @@ class _HistoryRows:
                         if self.count >= (_MAX_EVENTS if self.claude else _MAX_CODEX_RECORDS):
                             raise ValueError("history_event_limit")
                         try:
-                            row = json.loads(raw, object_pairs_hook=_history_object if self.claude else None)
+                            row = json.loads(raw, object_pairs_hook=_history_object)
                         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                             if not compressed and not raw.endswith((b"\n", b"\r")) and not source.read(1):
                                 partial = True
@@ -1009,13 +1016,7 @@ def _result_details(value: object, *, capture_content: bool) -> tuple[int | None
             return None, None, _bounded_redacted_content(value) if capture_content else ""
     if not isinstance(decoded, dict):
         return None, None, _bounded_redacted_content(decoded) if capture_content else ""
-    exit_code = decoded.get("exit_code")
-    if (
-        isinstance(exit_code, bool)
-        or not isinstance(exit_code, int)
-        or abs(exit_code) > 2**31 - 1
-    ):
-        exit_code = None
+    exit_code = bounded_exit_code(decoded.get("exit_code"))
     is_error = decoded.get("is_error")
     if not isinstance(is_error, bool):
         is_error = exit_code != 0 if exit_code is not None else None
@@ -1062,6 +1063,89 @@ def _event(
     )
 
 
+def _codex_call_id(payload: dict[str, object]) -> str:
+    key = payload.get("call_id")
+    if key is None and payload.get("type") in ("function_call", "custom_tool_call"):
+        key = payload.get("id")
+    if (not isinstance(key, str) or _bounded_utf8(key, 256) != key
+            or _repeated(payload, "call_id", "id", "name", "namespace")):
+        return ""
+    return key
+
+
+def _codex_completion(
+    payload: dict[str, object], at: datetime | None,
+) -> tuple[str, Completion] | None:
+    item = payload.get("item")
+    if not isinstance(item, dict) or at is None:
+        return None
+    key = item.get("id")
+    if (not isinstance(key, str) or not key or _bounded_utf8(key, 256) != key
+            or _repeated(payload, "turn_id", "item", "type")
+            or _repeated(item, "id", "type", "status", "result", "server", "tool", "exit_code")
+            or _repeated(item.get("result"), "isError")):
+        return None
+    value = completion(item, at)
+    return (key, value) if value else None
+
+
+def _finish_codex_tools(
+    turn: _RawTurn, completions: dict[str, Completion | None], *, closed: bool,
+) -> None:
+    """Join only unique IDs within this turn. A wrapper never inherits a child outcome."""
+    calls: dict[str, _RawEvent] = {}
+    results: dict[str, _RawEvent] = {}
+    ambiguous = set()
+    for event in turn.events:
+        if event.event_type not in (AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT):
+            continue
+        key = event.attributes["call_id"]
+        index = calls if event.event_type is AgentEventType.TOOL_CALL else results
+        if not key or key in index:
+            ambiguous.add(key)
+        index[key] = event
+
+    for key in (calls.keys() & results.keys()) - ambiguous:
+        server = calls[key].attributes.get("mcp_server")
+        if server:
+            results[key].attributes["mcp_server"] = server
+
+    # A completion can arrive before or after the response, even after the
+    # turn ends. Append independent operations only once its positions are fixed.
+    for key, item in completions.items():
+        if key in ambiguous or not item:
+            continue
+        call = calls.get(key)
+        result = results.get(key)
+        if item.server:
+            identity = {"tool_name": item.tool, "mcp_server": item.server, "call_id": key}
+            if call:
+                if (call.attributes["tool_name"] != item.tool
+                        or call.attributes.get("mcp_server", item.server) != item.server):
+                    continue
+                call.attributes.update(tool_origin="mcp", mcp_server=item.server)
+            elif closed:
+                _event(turn, item.at, AgentEventType.TOOL_CALL, "codex:item_completed",
+                       {**identity, "tool_origin": "mcp"})
+        elif call:
+            name = call.attributes["tool_name"]
+            if "mcp_server" in call.attributes or name not in _COMMAND_TOOLS | {"write_stdin"}:
+                continue
+            identity = {"tool_name": name, "call_id": key, "exit_code": item.code}
+        else:
+            if closed and not result and item.status is ExecutionStatus.FAILED:
+                _event(turn, item.at, AgentEventType.COMMAND, "codex:item_completed",
+                       {"exit_code": item.code}, status=item.status)
+            continue
+
+        if result:
+            result.attributes.update(identity, is_error=item.error)
+            result.status = item.status
+        elif closed:
+            _event(turn, item.at, AgentEventType.TOOL_RESULT, "codex:item_completed",
+                   {**identity, "is_error": item.error}, status=item.status)
+
+
 def _parse_codex(
     path: Path, *, home: Path | None, capture_content: bool = True,
     check_cancelled: Callable[[], None] | None = None,
@@ -1082,19 +1166,22 @@ def _parse_codex(
     active: _RawTurn | None = None
     turns: list[_RawTurn] = []
     event_budget = _EventBudget()
-    calls: dict[str, str] = {}
+    calls: dict[str, tuple[str, str | None]] = {}
+    outcomes: dict[str, dict[str, Completion | None]] = {}
     for row in records:
-        payload = _mapping(row.get("payload"))
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            continue
         outer = row.get("type")
         occurred_at = _time(row.get("timestamp"))
         # Charge source rows for unbounded identifiers, model and arguments.
         # For clipped text and results charge only the extracted bytes.
-        if payload is not None and (
+        if (
             outer in ("session_meta", "turn_context")
             or payload.get("type") in ("task_started", "function_call", "custom_tool_call")
         ):
             account(records.row_bytes)
-        if outer == "session_meta" and payload is not None and not session_id:
+        if outer == "session_meta" and not session_id:
             # Current Codex histories use ``id`` for the physical run and may
             # reuse ``session_id`` across its root and child histories.
             raw_id = payload.get("id") or payload.get("session_id")
@@ -1115,7 +1202,7 @@ def _parse_codex(
                 parent_session_id = parent_id
             version = _bounded_utf8(str(payload.get("cli_version") or ""), 256)
             continue
-        if not session_id or payload is None:
+        if not session_id:
             continue
         inner = payload.get("type")
         if inner is not None and not isinstance(inner, str):
@@ -1129,6 +1216,19 @@ def _parse_codex(
                 continue
             active = _RawTurn(turn_id, occurred_at, event_budget=event_budget)
             calls = {}
+            outcomes[turn_id] = {}
+        elif (outer == "event_msg" and inner == "item_completed"
+              and (fact := _codex_completion(payload, occurred_at)) is not None):
+            owner = payload.get("turn_id", active.source_id if active else None)
+            if not isinstance(owner, str) or owner not in outcomes:
+                continue
+            key, value = fact
+            completions = outcomes[owner]
+            if key not in completions:
+                account(len(key.encode()) + len(value.server or "") + len(value.tool or ""))
+                completions[key] = value
+            elif completions[key] != value:
+                completions[key] = None
         elif active is None:
             continue
         elif outer == "turn_context" and isinstance(payload.get("model"), str):
@@ -1152,22 +1252,27 @@ def _parse_codex(
             )
         elif outer == "response_item" and inner in {"custom_tool_call", "function_call"}:
             name = _tool_name(payload)
-            call_id = _bounded_utf8(
-                str(payload.get("call_id") or payload.get("id") or ""), 256
-            )
+            call_id = _codex_call_id(payload)
             arguments = (payload.get("arguments") or payload.get("input")) if capture_content else None
             command = _command_from_arguments(arguments) if capture_content else ""
             account(len(command.encode()))
-            calls[call_id] = name
+            server = server_from_namespace(payload.get("namespace"))
+            if _repeated(payload, "namespace"):
+                server = None
+            if call_id:
+                calls[call_id] = (name, server) if call_id not in calls else ("unknown", None)
+            attrs = {"tool_name": name, "call_id": call_id, "arguments": arguments}
+            if server:
+                attrs.update(tool_origin="mcp", mcp_server=server)
             _event(
                 active,
                 occurred_at,
                 AgentEventType.TOOL_CALL,
                 "codex:response_item",
-                {"tool_name": name, "call_id": call_id, "arguments": arguments},
+                attrs,
                 has_content=True,
             )
-            if name.lower() in _COMMAND_TOOLS:
+            if not server and name.lower() in _COMMAND_TOOLS:
                 _event(
                     active,
                     occurred_at,
@@ -1180,11 +1285,17 @@ def _parse_codex(
             "custom_tool_call_output",
             "function_call_output",
         }:
-            call_id = _bounded_utf8(str(payload.get("call_id") or ""), 256)
-            name = calls.get(call_id, "unknown")
+            call_id = _codex_call_id(payload)
+            name, server = calls.get(call_id, ("unknown", None))
             raw_output = payload.get("output")
             exit_code, is_error, output = _result_details(raw_output, capture_content=capture_content)
             account(len(output.encode()))
+            # The existing command echo carries only its legacy JSON facts.
+            # Report a newly decoded terminal outcome on the tool result once.
+            command_code = exit_code
+            command_error = is_error
+            if is_error is None and not server and not _repeated(payload, "output"):
+                exit_code, is_error = terminal_header(name, raw_output)
             status = (
                 ExecutionStatus.FAILED
                 if is_error is True
@@ -1197,18 +1308,19 @@ def _parse_codex(
                 occurred_at,
                 AgentEventType.TOOL_RESULT,
                 "codex:response_item",
-                {"tool_name": name, "call_id": call_id, "is_error": is_error, "result": output},
+                {"tool_name": name, "call_id": call_id, "is_error": is_error, "result": output,
+                 **({"exit_code": exit_code} if exit_code is not None else {})},
                 status=status,
                 has_content=True,
             )
-            if name.lower() in _COMMAND_TOOLS:
+            if not server and name.lower() in _COMMAND_TOOLS:
                 _event(
                     active,
                     occurred_at,
                     AgentEventType.COMMAND,
                     "codex:response_item_output",
-                    {"exit_code": exit_code, "stdout": output},
-                    status=status,
+                    {"exit_code": command_code, "stdout": output},
+                    status=status if command_error is not None else ExecutionStatus.UNKNOWN,
                     has_content=True,
                 )
         elif (capture_content and outer == "response_item" and inner == "message"
@@ -1284,6 +1396,7 @@ def _parse_codex(
     revision = records.revision
     previous_turn_total: dict[str, int] | None = None
     for turn_index, turn in enumerate(turns):
+        _finish_codex_tools(turn, outcomes.pop(turn.source_id, {}), closed=turn is not active)
         previous_turn_total = _finalize_codex_usage(
             turn,
             previous_turn_total=previous_turn_total,
@@ -1844,15 +1957,41 @@ def _recent_sample(
     return result, tuple(recent_facts)
 
 
+def _preserve_codex_positions(
+    turns: list[_RawTurn], positions: tuple[tuple[int, int, int, str], ...],
+) -> bool:
+    """Keep the source offsets of the previously retained window on upgrade.
+
+    Older readers omitted independent completions. Each saved ordinal fixes
+    the number of rows before its turn. Only the newly appended suffixes may
+    be left out. The normal replay checks still verify every retained ID.
+    """
+    if not positions:
+        return False
+    ordinal, index, sequence, _ = max(positions)
+    omitted = sum(len(t.events) for t in turns[:index]) + sequence - ordinal
+    if not omitted:
+        return False
+    if omitted < 0:
+        raise ValueError("local_source_reprojection_required")
+    for turn in turns[:index]:
+        while turn.events and turn.events[-1].provenance == "codex:item_completed":
+            turn.events.pop()
+            omitted -= 1
+        if omitted == 0:
+            return True
+        if omitted < 0:
+            break
+    raise ValueError("local_source_reprojection_required")
+
+
 def _reverified_recent_facts(
-    storage: Storage, bundle: AgentRunBundle, raw_turns: list[_RawTurn],
-    *, source_kind: str, source_scope: str, capture_content: bool,
+    bundle: AgentRunBundle, raw_turns: list[_RawTurn],
+    *, positions: tuple[tuple[int, int, int, str], ...],
+    source_kind: str, source_scope: str, capture_content: bool,
     home: Path | None, selected_ids: set[str], prefix_ids: set[str],
 ) -> tuple[LocalRecentFact, ...]:
     """Reproject retained facts that moved outside the bounded current window."""
-    positions = storage.list_local_recent_fact_positions(
-        bundle.run.tenant_id, bundle.run.run_id,
-    )
     starts = []
     total = 0
     for turn in raw_turns:
@@ -1860,12 +1999,14 @@ def _reverified_recent_facts(
         total += len(turn.events)
     historical = []
     for source_ordinal, turn_sequence, event_sequence, event_id in positions:
-        if event_id in selected_ids:
+        if event_id in selected_ids and source_kind != "codex":
             continue
         if (event_id in prefix_ids or turn_sequence >= len(raw_turns)
                 or event_sequence >= len(raw_turns[turn_sequence].events)
                 or source_ordinal != starts[turn_sequence] + event_sequence):
             raise ValueError("local_source_conflict")
+        if event_id in selected_ids:
+            continue
         raw_turn = raw_turns[turn_sequence]
         source_turn_id = _turn_source_identity(bundle, raw_turn)
         turn_id = stable_evidence_id(
@@ -2335,6 +2476,11 @@ def capture_local_agents(
                         )
                     if parsed.source_revision is None:
                         raise ValueError("local_source_revision_unavailable")
+                    run_id = stable_evidence_id("run", source_kind, source_scope, parsed.session_id)
+                    positions = storage.list_local_recent_fact_positions(tenant_id, run_id)
+                    limited_upgrade = source_kind == "codex" and _preserve_codex_positions(
+                        parsed.turns, positions,
+                    )
                     prefix_turns = parsed.turns[:AGENT_RUN_READ_MAX_TURNS]
                     bundle = _bundle(
                         source_kind=source_kind,
@@ -2401,19 +2547,29 @@ def capture_local_agents(
                         if fact.event.event_id not in prefix_event_ids
                     )
                     historical_facts = _reverified_recent_facts(
-                        storage, bundle, parsed.turns, source_kind=source_kind,
+                        bundle, parsed.turns, positions=positions, source_kind=source_kind,
                         source_scope=source_scope, capture_content=capture_content,
                         home=home,
                         selected_ids={fact.event.event_id for fact in new_recent_facts},
                         prefix_ids=prefix_event_ids,
                     )
+                    if source_kind == "codex" and any(
+                        e.provenance == "verdict:capture_limit" for e in bundle.events
+                    ):
+                        previous = storage.get_agent_run_bundle(tenant_id, run_id)
+                        if previous and any(
+                            e.event_id not in prefix_event_ids
+                            and e.provenance not in {"verdict:capture_limit", "verdict:partial_source_line"}
+                            for e in previous.events
+                        ):
+                            raise ValueError("local_source_reprojection_required")
                     full_projection, projection_bytes = _try_full_projection(
                         bundle, parsed.turns, source_kind=source_kind,
                         source_scope=source_scope, capture_content=capture_content,
                         home=home, source_revision=source_revision,
                         source_record_count=parsed.source_record_count,
                         selected=new_recent_facts, historical=historical_facts,
-                    )
+                    ) if not limited_upgrade else (None, 0)
                     traces = _linked_traces(
                         bundle, parsed.turns, source_kind=source_kind,
                         source_scope=source_scope,

@@ -153,7 +153,7 @@ record exceeding the line bound, can still be skipped with an explicit reason.
 Each file allows up to 16 MiB per line, 500,000 Codex or 250,000 Claude Code
 records and 100,000 parsed events. One record can produce several events.
 Codex also has a 128 MiB budget for session, turn-start, context and tool-call
-rows plus extracted text, commands and result previews. Metadata-only capture
+rows plus extracted text, commands, completion identifiers and result previews. Metadata-only capture
 skips text extraction where possible. Excess records, events or payload bytes
 produce `history_event_limit`. Earlier accepted evidence stays available.
 
@@ -165,6 +165,11 @@ event IDs. Verdict rejects incompatible rescans with
 `local_source_reprojection_required` or `local_source_conflict`. Import the
 original files into a separate fresh database to see corrected history.
 Keep the original database for existing evaluations and their evidence links.
+
+When an older Codex import already has a fixed recent window, a rescan
+can enrich existing events but may leave out earlier independent operations
+to preserve saved positions. These runs remain partial. Use a fresh database
+to include those operations within the normal capture limits.
 
 The setup capture job reports incomplete when files are skipped; its captured
 evidence remains available and the dashboard refreshes it. Each
@@ -269,8 +274,13 @@ The Agent runs view shows source sessions, typed turns and observable events,
 tool/command failures, completion evidence, and
 what cannot be evaluated. A failure count is shown only when the source reports
 success or failure for that event type; otherwise it reads **Not reported by
-source**. Current Codex tool output and Claude Code shell commands carry no exit
-status, so their failures cannot be counted. Source-identified Claude sidechains and Codex child
+source**. Codex can report tool outcomes through a completion record or a
+terminal result header. Open **Analyze turn** to see recorded failures and
+server-qualified MCP actions. A command can exit with a nonzero code during
+a successful turn. Claude Code shell output alone does not establish an exit
+status. See [Codex tool evidence](AGENT_PROFILER.md#codex-tool-evidence).
+
+Source-identified Claude sidechains and Codex child
 histories remain separate linked runs rather than being folded into a parent.
 A parent reference can remain unresolved if the source no longer contains that
 parent history. Local sources that do not expose a genuine provider

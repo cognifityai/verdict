@@ -105,9 +105,11 @@ _EVENT_FIELDS: dict[AgentEventType, frozenset[str]] = {
         }
     ),
     AgentEventType.TOOL_CALL: frozenset(
-        {"tool_name", "arguments", "call_id", "tool_origin"}
+        {"tool_name", "arguments", "call_id", "tool_origin", "mcp_server"}
     ),
-    AgentEventType.TOOL_RESULT: frozenset({"tool_name", "result", "call_id", "is_error"}),
+    AgentEventType.TOOL_RESULT: frozenset(
+        {"tool_name", "result", "call_id", "is_error", "mcp_server", "exit_code"}
+    ),
     AgentEventType.COMMAND: frozenset({"command", "cwd_hash", "exit_code", "stdout", "stderr", "check_id_hash"}),
     AgentEventType.TEST_RESULT: frozenset(
         {"command", "exit_code", "passed", "failed", "skipped", "output", "check_id_hash"}
@@ -144,6 +146,7 @@ _TEXT_FIELDS = frozenset(
         "error",
         "tool_name",
         "tool_origin",
+        "mcp_server",
         "call_id",
         "command",
         "cwd_hash",

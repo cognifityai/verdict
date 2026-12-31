@@ -57,6 +57,9 @@ def analyze_turn_events(
                           "label": _ACTION_LABELS[kind]}
                 if kind == "tool_call":
                     name = attributes.get("tool_name")
+                    server = attributes.get("mcp_server")
+                    if server and attributes.get("tool_origin") == "mcp":
+                        name = f"{server}.{name}"
                     if isinstance(name, str) and name:
                         action["label"] = f"Called {name[:80]}"
                     call_id = attributes.get("call_id")
