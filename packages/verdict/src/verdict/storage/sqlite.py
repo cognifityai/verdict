@@ -1321,7 +1321,7 @@ class SQLiteStorage:
                 merge_agent_turn(
                     current_turns.get(turn.turn_id),
                     turn,
-                    replace_progress=local_source == "codex",
+                    local_source=local_source,
                     clear_local_request=turn.turn_id in automatic_turn_ids,
                     legacy_preview=(
                         text_compatibility.turn_previews.get(turn.turn_id)

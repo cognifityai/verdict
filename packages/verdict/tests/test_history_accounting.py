@@ -421,7 +421,7 @@ def test_new_output_cannot_inherit_an_old_replay_slot(tmp_path, store):
 
 
 @pytest.mark.parametrize("omitted", [True, False])
-def test_rescan_cannot_lose_retained_turn_usage(tmp_path, store, omitted):
+def test_rescan_uses_current_turn_usage_even_outside_the_event_window(tmp_path, store, omitted):
     def results(i, count):
         return {**_request(i), "message": {"content": [
             {"type": "tool_result", "tool_use_id": f"{i}-{j}", "content": "ok"}
@@ -447,14 +447,16 @@ def test_rescan_cannot_lose_retained_turn_usage(tmp_path, store, omitted):
     assert bundle.turns[0].total_tokens == 16
     if omitted:
         assert not store.list_traces(tenant_id="a")
-    before = store.get_agent_capture_snapshot("a", bundle.run.run_id)
     path.write_bytes(_encode([*rows, extra]))
-    result = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
-    assert result.skip_reasons == {"local_source_conflict": 1}
-    assert store.get_agent_capture_snapshot("a", bundle.run.run_id) == before
-    fresh = InMemoryStorage()
-    assert local.capture_local_agents(fresh, tenant_id="a", claude_root=tmp_path).stored == 1
-    assert fresh.list_agent_run_bundles("a")[0].turns[0].total_tokens is None
+    for target in (store, InMemoryStorage()):
+        result = local.capture_local_agents(target, tenant_id="a", claude_root=tmp_path)
+        assert result.stored == 1
+        [current] = target.list_agent_run_bundles("a")
+        [turn] = current.turns
+        assert turn.total_tokens is None
+        assert turn.input_tokens == (None if omitted else 14)
+        assert turn.output_tokens == (None if omitted else 3)
+        assert turn.token_usage_basis == (None if omitted else "claude_provider_response_sum")
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -478,3 +480,78 @@ def test_conflicting_event_on_an_already_unavailable_turn(tmp_path, store, legac
     result = local.capture_local_agents(store, tenant_id="a", claude_root=tmp_path)
     assert result.skip_reasons == {"local_source_conflict": 1}
     assert store.get_agent_capture_snapshot("a", bundle.run.run_id) == before
+
+
+@pytest.mark.parametrize("bad_total", [9, -1, True])
+def test_codex_rescan_replaces_all_usage_from_the_verified_turn(tmp_path, store, bad_total):
+    def counts(i, value):
+        return _row("event_msg", i, payload={"type": "token_count", "info": {
+            "last_token_usage": {"total_tokens": 10, "input_tokens": 7, "output_tokens": 3},
+            "total_token_usage": {"total_tokens": value, "input_tokens": 7, "output_tokens": 3},
+        }})
+
+    rows = [_row("session_meta", 0, payload={"id": "sample"}),
+            _row("event_msg", 1, payload={"type": "task_started", "turn_id": "first"}),
+            counts(2, 10)]
+    path = tmp_path / "sample.jsonl"
+    path.write_bytes(_encode(rows))
+    assert local.capture_local_agents(store, tenant_id="a", codex_root=tmp_path).stored == 1
+    [initial] = store.list_agent_run_bundles("a")
+    assert initial.turns[0].total_tokens == 10
+    path.write_bytes(_encode([*rows, counts(3, bad_total)]))
+    for target in (store, store, InMemoryStorage()):
+        assert local.capture_local_agents(target, tenant_id="a", codex_root=tmp_path).stored == 1
+        [bundle] = target.list_agent_run_bundles("a")
+        [turn] = bundle.turns
+        assert turn.turn_id == initial.turns[0].turn_id
+        assert (turn.total_tokens, turn.input_tokens, turn.output_tokens,
+                turn.token_usage_basis) == (None, None, None, None)
+        assert not target.list_agent_run_bundles("other")
+
+
+def test_rescan_replaces_partial_counts_and_recovers_in_run_detail(tmp_path):
+    def snapshot(i, **usage):
+        return _row("event_msg", i, payload={"type": "token_count", "info": {
+            "last_token_usage": usage, "total_token_usage": usage,
+        }})
+
+    path = tmp_path / "source.jsonl"
+    rows = [_row("session_meta", 0, payload={"id": "sample"}),
+            _row("event_msg", 1, payload={"type": "task_started", "turn_id": "first"})]
+    db = str(tmp_path / "capture.db")
+    for i, (inputs, total) in enumerate([(9, 12), (14, None), (20, 23)], start=2):
+        fields = {"input_tokens": inputs, "output_tokens": 3}
+        if total is not None:
+            fields["total_tokens"] = total
+        rows.append(snapshot(i, **fields))
+        path.write_bytes(_encode(rows))
+        with ExitStack() as stack:
+            store = SQLiteStorage(db)
+            stack.callback(store.close)
+            assert local.capture_local_agents(store, tenant_id="a", codex_root=tmp_path).stored == 1
+            [bundle] = store.list_agent_run_bundles("a")
+        detail = build_agent_run_detail(db, tenant="a", run_id=bundle.run.run_id)
+        usage = detail["turns"][0]["tokenUsage"]
+        assert (usage["inputTokens"], usage["outputTokens"], usage["totalTokens"]) == (
+            inputs, 3, total,
+        )
+
+
+def test_incremental_producer_has_no_local_snapshot_authority(tmp_path, store):
+    from dataclasses import replace
+
+    from verdict.capture import AgentCaptureService
+
+    (tmp_path / "sample.jsonl").write_bytes(_encode([_request(0), _answer(1, 4, stop="end_turn")]))
+    seed = InMemoryStorage()
+    assert local.capture_local_agents(seed, tenant_id="a", claude_root=tmp_path).stored == 1
+    [bundle] = seed.list_agent_run_bundles("a")
+    [turn] = bundle.turns
+    service = AgentCaptureService(store)
+    traces = seed.list_traces(tenant_id="a")
+    service.capture(bundle, traces=traces)
+    service.capture(replace(bundle, turns=(replace(turn, total_tokens=None),)), traces=traces)
+    [saved] = store.list_agent_run_bundles("a")
+    assert saved.turns[0].total_tokens == 17
+    with pytest.raises(ValueError, match="cannot decrease"):
+        service.capture(replace(bundle, turns=(replace(turn, total_tokens=16),)), traces=traces)

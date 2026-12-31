@@ -154,7 +154,7 @@ def verified_merge_source(
         if existing and isinstance(candidate, _ReplayRevision):
             raise ValueError("local_source_reprojection_required")
         return None
-    return source
+    return None if existing and prior is None else source
 
 
 def revision_from_row(row: Mapping[str, object] | None) -> LocalSourceRevision | None:
@@ -394,10 +394,11 @@ def verify_retained_local_evidence(
         new_turns = {turn.turn_id: turn for turn in candidate.turns}
         for old_turn in previous.turns:
             new_turn = new_turns[old_turn.turn_id]
-            # The call may fall outside both stored event windows. A generic
-            # merge would silently copy its old total into the new checkpoint.
-            if candidate.session.source_kind == "claude-code" and any(
-                getattr(old_turn, key) is not None and getattr(new_turn, key) is None
+            # Legacy snapshots and rewrites cannot silently discard prior facts.
+            if (local_source is None or require_recorded_content) and any(
+                getattr(old_turn, key) is not None
+                and (getattr(new_turn, key) is None
+                     or getattr(new_turn, key) < getattr(old_turn, key))
                 for key in _TURN_TOKEN_FIELDS
             ):
                 raise ValueError("local_source_conflict")
@@ -411,7 +412,7 @@ def verify_retained_local_evidence(
                 raise ValueError("previously captured content is absent")
             merge_agent_turn(
                 old_turn, new_turn,
-                replace_progress=candidate.session.source_kind == "codex",
+                local_source=local_source,
                 legacy_preview=(legacy_turn_previews or {}).get(old_turn.turn_id),
                 clear_local_request=old_turn.turn_id in automatic_turn_ids,
             )
