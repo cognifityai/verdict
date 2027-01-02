@@ -274,6 +274,11 @@ Trace is visible to the dashboard tenant in the same read snapshot, including
 for older inspection-only windows and historical exact-event links. Validated
 Trace IDs remain exact navigation keys; captured descriptive text is still
 redacted independently.
+For an omitted event, a verified local rescan preserves a known content-limit
+reason even if another scan disabled content capture. The event stays omitted
+in either scan order. Other conflicting omission reasons still reject the
+update. Disabling content capture does not erase previously stored content.
+
 An append-only rescan advances the prefix and window atomically. A larger rewritten source can
 complete missing evidence only when the old and new histories are fully
 captured and their retained facts remain compatible. A shortened or

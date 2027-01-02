@@ -70,6 +70,10 @@ scheduled rescans; for a metadata-only local import use
 those paths. The server rejects capture when those
 exact paths were not previewed in the current process. Source files are
 read-only and repeated rescans are idempotent.
+Switching to metadata-only capture leaves existing redacted evidence in
+place. A later content-enabled scan can fill missing content within the usual
+limits. A change of capture mode alone does not invalidate an oversized event.
+
 Codex Turn requests are taken from text in either legacy `user_message`
 records or completed `UserMessage` items. Non-text-only messages remain
 missing evidence; Verdict does not turn image or attachment metadata into
