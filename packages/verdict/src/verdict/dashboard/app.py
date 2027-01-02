@@ -58,7 +58,7 @@ from verdict.dashboard.registry import (
 )
 from verdict.dashboard.run_outcome_preview import build_run_outcome_preview
 from verdict.dashboard.storage_url import is_postgres_storage
-from verdict.dashboard.turn_analysis import MAX_TURN_ANALYSIS_EVENTS, analyze_turn_events
+from verdict.dashboard.turn_analysis import analyze_turn_events
 from verdict.dashboard.usage import build_usage_view
 from verdict.dashboard.usage import models_by_turn as _models_by_turn
 from verdict.dashboard.usage import turn_list_price_usd as _turn_list_price_usd
@@ -232,7 +232,9 @@ def _json_value(raw: object, default):
         return default
 
 
-def _dashboard_agent_event_attributes(event_type: object, raw: object) -> dict[str, object]:
+def _dashboard_agent_event_attributes(
+    event_type: object, raw: object, *, fields: tuple[str, ...] | None = None,
+) -> dict[str, object]:
     """Return display-safe attributes without exposing malformed origin payloads."""
     try:
         decoded = (
@@ -244,6 +246,8 @@ def _dashboard_agent_event_attributes(event_type: object, raw: object) -> dict[s
         return {}
     if not isinstance(decoded, dict):
         return {}
+    if fields is not None:
+        decoded = {key: decoded[key] for key in fields if key in decoded}
     attributes = disclosed_event_attributes(
         sanitize_agent_event_attributes(event_type, decoded))
     origin = attributes.pop("tool_origin", None)
@@ -2172,15 +2176,23 @@ def build_recent_local_sample(
                     raise KeyError("stale_revision")
                 sample["focusedEvent"] = deepcopy(current)
                 sample["historicalFocusedEvent"] = False
+        # A failure outside the latest sample can belong to the same revision.
+        retained = None
         if (current is None and revision is not None and event_id is not None
-                and sample.get("sourceRevision") != revision):
+                and sample.get("schema") == "local-recent-window-v2"):
             retained = session.execute(
                 "SELECT * FROM local_recent_event_facts WHERE tenant_id=? AND run_id=? "
                 "AND turn_id=? AND event_id=? AND first_seen_revision=?",
                 (tenant, run_id, turn_id, event_id, revision),
             ).fetchone()
-            if retained is None:
+            if retained is None and sample.get("sourceRevision") != revision:
                 raise KeyError("stale_revision")
+        if retained is not None and sample.get("sourceRevision") == revision:
+            try:
+                verified_local_positions(session, tenant, run_id)
+            except (KeyError, ValueError, RuntimeError):
+                retained = None
+        if retained is not None:
             sample["focusedEvent"] = {
                 "sourceOrdinal": retained["source_ordinal"],
                 "eventId": retained["event_id"], "turnId": retained["turn_id"],
@@ -2259,12 +2271,37 @@ def build_recent_local_sample(
 
 def build_agent_turn_analysis(
     storage: str | os.PathLike[str], *, tenant: str, run_id: str, turn_id: str,
+    signal_offset: int = 0,
 ) -> dict:
     """Review one tenant-scoped turn without sending content to a judge."""
     for name, value in (("tenant", tenant), ("run_id", run_id), ("turn_id", turn_id)):
         if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 256:
             raise ValueError(f"invalid {name}")
     configured = str(storage)
+
+    def recorded_events(session: _QuerySession):
+        # The same turn can span the prefix and retained local history.
+        # Preserve the prefix's event_order_key, then visit later positions.
+        queries = [
+            "SELECT event_id,event_type,status,provenance,attributes_json FROM agent_events "
+            "WHERE tenant_id=? AND run_id=? AND turn_id=? "
+            "ORDER BY occurred_at,producer_id,COALESCE(producer_sequence,sequence),event_id"
+        ]
+        if session.table_exists("local_recent_event_facts"):
+            queries.append(
+                "SELECT event_id,event_type,status,provenance,attributes_json,first_seen_revision "
+                "FROM local_recent_event_facts f WHERE tenant_id=? AND run_id=? AND turn_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM agent_events e WHERE e.tenant_id=f.tenant_id "
+                "AND e.run_id=f.run_id AND e.event_id=f.event_id) ORDER BY sequence,event_id"
+            )
+        for query in queries:
+            for row in session.stream(query, (tenant, run_id, turn_id)):
+                row["attributes"] = _dashboard_agent_event_attributes(
+                    row["event_type"], row.pop("attributes_json"),
+                    fields=("tool_name", "tool_origin", "mcp_server", "call_id",
+                            "exit_code", "is_error", "failed"),
+                )
+                yield row
 
     def read(session: _QuerySession) -> dict:
         if not agent_evidence_queries.available(session):
@@ -2300,22 +2337,14 @@ def build_agent_turn_analysis(
             except (TypeError, ValueError, KeyError) as exc:
                 raise RuntimeError("invalid local tail turn") from exc
             available = sum(position[2] == turn_id for position in positions)
-            rows = list(session.execute(
-                "SELECT event_id,event_type,status,provenance,attributes_json "
-                "FROM local_recent_event_facts WHERE tenant_id=? AND run_id=? "
-                "AND turn_id=? ORDER BY sequence,event_id LIMIT ?",
-                (tenant, run_id, turn_id, MAX_TURN_ANALYSIS_EVENTS + 1),
-            ))
-            if len(rows) != min(available, MAX_TURN_ANALYSIS_EVENTS + 1):
-                raise RuntimeError("invalid local tail events")
-            events = [{**row, "attributes": _dashboard_agent_event_attributes(
-                row["event_type"], row["attributes_json"],
-            )} for row in rows[:MAX_TURN_ANALYSIS_EVENTS]]
-            return analyze_turn_events(
-                run_id=run_id, turn_id=turn_id, rows=events,
-                available=available, request_state=request_state,
+            report = analyze_turn_events(
+                run_id=run_id, turn_id=turn_id, rows=recorded_events(session),
+                available=None, signal_offset=signal_offset, request_state=request_state,
                 response_state=response_state,
             )
+            if report["eventCoverage"]["available"] != available:
+                raise RuntimeError("invalid local tail events")
+            return report
         last_turn = session.execute(
             "SELECT MAX(sequence) AS sequence FROM agent_turns "
             "WHERE tenant_id=? AND run_id=?", (tenant, run_id),
@@ -2331,26 +2360,14 @@ def build_agent_turn_analysis(
         source_limit = (first_capture_limit is not None
                         and first_capture_limit <= int(turn["sequence"]))
         count = session.execute(
-            "SELECT COUNT(*) AS count,COUNT(DISTINCT producer_id) AS producers FROM agent_events "
+            "SELECT COUNT(DISTINCT producer_id) AS producers FROM agent_events "
             "WHERE tenant_id=? AND run_id=? AND turn_id=?",
             (tenant, run_id, turn_id),
         ).fetchone()
-        # SQL equivalent of event_order_key; run_id is fixed by the WHERE clause.
-        rows = list(session.execute(
-            "SELECT event_id,event_type,status,provenance,attributes_json FROM agent_events "
-            "WHERE tenant_id=? AND run_id=? AND turn_id=? "
-            "ORDER BY occurred_at,producer_id,COALESCE(producer_sequence,sequence),event_id "
-            "LIMIT ?",
-            (tenant, run_id, turn_id, MAX_TURN_ANALYSIS_EVENTS),
-        ))
-        events = [{**row, "attributes": _dashboard_agent_event_attributes(
-            row["event_type"], row["attributes_json"]
-        )} for row in rows]
         return analyze_turn_events(
-            run_id=run_id, turn_id=turn_id, rows=events,
-            available=int(count["count"]), request_state=turn["request_state"],
-            response_state=turn["response_state"],
-            producer_count=int(count["producers"]),
+            run_id=run_id, turn_id=turn_id, rows=recorded_events(session),
+            available=None, signal_offset=signal_offset, request_state=turn["request_state"],
+            response_state=turn["response_state"], producer_count=int(count["producers"]),
             source_partial_from_run=source_limit or source_partial,
         )
 
@@ -4967,11 +4984,11 @@ def create_app(
     full_local_analysis.__annotations__["request"] = Request
     app.get("/api/runs/{run_id}/recorded-analysis")(full_local_analysis)
 
-    def agent_turn_analysis(run_id: str, turn_id: str, request):
+    def agent_turn_analysis(run_id: str, turn_id: str, request, signal_offset: int = 0):
         try:
             return build_agent_turn_analysis(
                 configured_storage, tenant=_authorized_tenant(request),
-                run_id=run_id, turn_id=turn_id,
+                run_id=run_id, turn_id=turn_id, signal_offset=signal_offset,
             )
         except KeyError:
             return JSONResponse({"error": "agent turn not found"}, status_code=404)

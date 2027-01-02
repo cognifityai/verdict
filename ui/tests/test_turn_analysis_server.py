@@ -212,3 +212,48 @@ def test_turn_analysis_withholds_final_test_inference_when_recovered_or_order_is
     assert analyze([failed, passed])["decisionReview"] == []
     assert analyze([failed], available=2)["decisionReview"] == []
     assert analyze([failed], producers=2)["decisionReview"] == []
+
+
+def test_failure_pages_are_independent_of_action_preview(tmp_path):
+    path = tmp_path / "pages.db"
+    storage = SQLiteStorage(str(path))
+    events = [
+        _event(f"e{i}", AgentEventType.COMMAND, i, ExecutionStatus.UNKNOWN,
+               {"exit_code": int(i >= 100), "command": "private text"})
+        for i in range(121)
+    ]
+    events.append(
+        _event("last", AgentEventType.TOOL_RESULT, 121, ExecutionStatus.TIMED_OUT,
+               {"tool_name": "custom", "result": {"text": "private text"}}),
+    )
+    storage.replace_agent_run_bundle(_bundle("local", events=events))
+    storage.replace_agent_run_bundle(_bundle("other", events=events[:50]))
+    storage.close()
+    route = "/api/runs/run/turns/turn/analysis"
+    first = _get(path, route, "local").json()
+    second = _get(path, route + "?signal_offset=20", "local").json()
+    assert first["signalCount"] == second["signalCount"] == 22
+    assert first["eventCoverage"]["shown"] == 100
+    assert first["eventCoverage"]["available"] == 122
+    assert first["signalOffset"] == 0 and second["signalOffset"] == 20
+    assert first["signalPageSize"] == len(first["reviewSignals"]) == 20
+    assert first["signalsTruncated"] and "private text" not in str(first)
+    assert [s["eventId"] for s in first["reviewSignals"] + second["reviewSignals"]] == [
+        e.event_id for e in events[100:]
+    ]
+    assert second["reviewSignals"][-1]["code"] == "tool_error"
+    assert _get(path, route, "other").json()["signalCount"] == 0
+    assert _get(path, route + "?signal_offset=-1", "local").status_code == 400
+    assert _get(path, route + "?signal_offset=40", "local").status_code == 400
+
+
+def test_turn_failure_rules_include_nonzero_tests_and_keep_partial_evidence_partial():
+    rows = [{"event_id": f"event{i}", "event_type": "test_result", "status": "unknown",
+             "provenance": "synthetic", "attributes": {"exit_code": code}}
+            for i, code in enumerate([True, "4", 0, 2])]
+    report = analyze_turn_events(run_id="run", turn_id="turn", rows=rows, available=len(rows),
+                                 request_state="present", response_state="present",
+                                 source_partial_from_run=True)
+    assert [s["eventId"] for s in report["reviewSignals"]] == ["event3"]
+    assert report["decisionReview"] == []
+    assert report["eventCoverage"]["sourcePartial"]

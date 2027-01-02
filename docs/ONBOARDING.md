@@ -289,10 +289,12 @@ empty while agent evidence is useful.
 
 Open a Turn and select **Analyze turn** for an on-demand, local review of
 recorded actions, matched tool results, and reported failure signals. The
-linked events let you inspect the evidence behind the review. A partial
-capture is labeled, including when an earlier capture-limit marker means a
-later Turn has no stored events. No judge request is sent. The review shows observable
-behavior; it cannot reconstruct private reasoning or prove task correctness.
+action preview uses the first 100 recorded events. The failure total covers
+all recorded events in that Turn, including events beyond the preview.
+Use **Next failures** and **Previous failures** to browse 20 at a time.
+Select a failure to inspect its source event. A capture warning means some
+evidence may be missing. A failed operation alone cannot establish whether
+the task succeeded. This review sends no judge request.
 
 In **Investigation → Agent Runs & Tools**, select **Review recent follow-ups** to see
 the newest 20 answered prior Turns followed by an ended recorded request in

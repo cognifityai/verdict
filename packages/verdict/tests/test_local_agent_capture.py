@@ -6029,6 +6029,33 @@ def test_admitted_local_history_retains_every_nonprefix_event(tmp_path: Path) ->
         storage.close()
 
 
+def test_turn_failure_links_reach_retained_events_outside_the_recent_sample(tmp_path):
+    from verdict.dashboard.app import build_recent_local_sample
+
+    records = _codex_records()
+    # Place the failing result after the prefix but before the recent sample.
+    records[4:4] = [records[4]] * 800
+    records[-3:-3] = [records[4]] * 40
+    root = tmp_path / "codex"
+    _write_jsonl(root / "retained.jsonl", records)
+    db = tmp_path / "capture.db"
+    with closing(SQLiteStorage(str(db))) as storage:
+        assert capture_local_agents(storage, tenant_id="local", codex_root=root).stored == 1
+        [bundle] = storage.list_agent_run_bundles("local")
+    scope = dict(tenant="local", run_id=bundle.run.run_id, turn_id=bundle.turns[0].turn_id)
+    report = build_agent_turn_analysis(db, **scope)
+    assert report["eventCoverage"]["sourcePartial"]
+    assert report["signalCount"] == 2
+    assert {s["code"] for s in report["reviewSignals"]} == {"command_failed", "tool_error"}
+    for signal in report["reviewSignals"]:
+        event_id = signal["eventId"]
+        sample = build_recent_local_sample(
+            db, **scope, event_id=event_id, revision=report["eventRevisions"][event_id],
+        )
+        assert sample["historicalFocusedEvent"]
+        assert sample["focusedEvent"]["eventId"] == event_id
+
+
 def test_admitted_history_event_page_reaches_middle_and_rejects_stale_revision(
     tmp_path: Path,
 ) -> None:

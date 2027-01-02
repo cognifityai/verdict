@@ -8288,7 +8288,7 @@ test("Turn analysis warns when an earlier source limit omitted this turn's event
   tree = render(ui.TurnAnalysis, hooks, props);
   assert.match(textOf(tree), /Source capture reported missing events/);
   assert.match(textOf(tree), /Later actions or outcomes may be missing/);
-  assert.match(textOf(tree), /No failure signal in the events shown/);
+  assert.match(textOf(tree), /No failure signal in the recorded events/);
 });
 
 test("Turn analysis keeps a hidden panel hidden after a late response and shows errors", async () => {
@@ -9400,4 +9400,38 @@ test("recorded tokens in an incomplete day stay visible without AI approval", as
   assert.equal(findAll(panel, (node) => node.type === "button"
     && textOf(node) === "Ask AI what to verify")[0].props.disabled, true);
   assert.equal(requests.length, 3);
+});
+
+test("Turn failure pages keep the total, open late evidence and ignore superseded requests", async () => {
+  const ui = await loadUiModule();
+  const hooks = createEffectHooks();
+  const requests = deferredFetches();
+  const focused = [];
+  const props = { url: "/api/runs", runId: "run", turnId: "turn",
+    onFocusEvent(id) { focused.push(id); } };
+  let tree = render(ui.TurnAnalysis, hooks, props);
+  hooks.flushEffects();
+  const click = (name) => findAll(tree, (n) => n.type === "button" && textOf(n) === name)[0].props.onClick();
+  click("Analyze turn");
+  const report = { eventCoverage: { shown: 100, available: 143, complete: false },
+    actions: [], signalCount: 21, signalOffset: 0, signalPageSize: 20,
+    reviewSignals: Array.from({ length: 20 }, (_, i) => ({ eventId: String(i), label: "Issue " + i })) };
+  await resolveJson(requests[0], report);
+  tree = render(ui.TurnAnalysis, hooks, props);
+  assert.match(textOf(tree), /21 recorded failures/);
+  click("Next failures");
+  assert.match(requests[1].url, /signal_offset=20$/);
+  await resolveJson(requests[1], { ...report, signalOffset: 20,
+    reviewSignals: [{ eventId: "last", label: "Last failure" }] });
+  tree = render(ui.TurnAnalysis, hooks, props);
+  click("Last failure");
+  assert.deepEqual(focused, ["last"]);
+  click("Previous failures");
+  assert.equal(requests[2].url, requests[0].url);
+  click("Refresh analysis");
+  await resolveJson(requests[3], report);
+  await resolveJson(requests[2], { ...report, signalCount: 999 });
+  tree = render(ui.TurnAnalysis, hooks, props);
+  assert.match(textOf(tree), /21 recorded failures/);
+  assert.doesNotMatch(textOf(tree), /999|Last failure/);
 });

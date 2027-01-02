@@ -879,7 +879,7 @@ function RunDetail({ url, run, detail, findingCode, prioritizeDetail = false, ot
               <EvaluatorDefinition status={turn.evaluation?.definitionStatus} definition={turn.evaluation?.evaluatorDefinition} />
               {turn.evaluation?.toolEvidence === "counts_v1" && turn.evaluation.toolCounts && <div className="text-xs mt-1" style={{ color: color.sub }}>Recorded tool events: {turn.evaluation.toolCounts.calls} calls · {turn.evaluation.toolCounts.results} results · {turn.evaluation.toolCounts.errorResults} reported errors · {turn.evaluation.toolCounts.unknownResults} unknown outcomes. Direct dispatch origins: {turn.evaluation.toolCounts.mcpCalls} MCP · {turn.evaluation.toolCounts.applicationCalls} application · {turn.evaluation.toolCounts.providerHostedCalls} provider-hosted · {turn.evaluation.toolCounts.originNotCapturedCalls} not captured · {turn.evaluation.toolCounts.originUnusableCalls} unusable. Origin labels describe only the producer-recorded outer dispatch boundary; they do not verify unobserved downstream services, protocols, sources, or claims.</div>}
             </div>
-            <TurnAnalysis key={`${run.runId}:${turn.turnId}`} url={url} runId={run.runId} turnId={turn.turnId} onFocusEvent={onFocusEvent} />
+            <TurnAnalysis key={`${run.runId}:${turn.turnId}`} url={url} runId={run.runId} turnId={turn.turnId} onFocusEvent={onFocusEvent} onOpenRecentEvent={onOpenRecentEvent} />
             <VerifyCodingTask key={JSON.stringify([run.runId, turn.turnId, turn.startedAt, turn.request, turn.response])} root={url.replace(/\/api\/runs$/, "")} runId={run.runId} turnId={turn.turnId} />
             <EvidenceExplain root={url.replace(/\/api\/runs$/, "")} scope="turn" runId={run.runId} turnId={turn.turnId} />
             {turn.sequence > 0 && <ScopedEvaluate root={url.replace(/\/api\/runs$/, "")} scope="turn_window" runId={run.runId} turnId={turn.turnId} />}
@@ -980,16 +980,17 @@ export function FollowupReview({ root, runId, turnId, autoOpen = false }) {
   </div>;
 }
 
-export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
+export function TurnAnalysis({ url, runId, turnId, onFocusEvent, onOpenRecentEvent }) {
   const [view, setView] = useState({ open: false, loading: false, error: null, data: null });
   const request = React.useRef(null);
   useEffect(() => () => request.current?.abort(), [runId, turnId]);
-  const load = () => {
+  const load = (offset = 0) => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setView((current) => ({ ...current, open: true, loading: true, error: null }));
-    fetch(`${url}/${encodeURIComponent(runId)}/turns/${encodeURIComponent(turnId)}/analysis`, {
+    const page = offset ? `?signal_offset=${offset}` : "";
+    fetch(`${url}/${encodeURIComponent(runId)}/turns/${encodeURIComponent(turnId)}/analysis${page}`, {
       credentials: "same-origin", headers: { Accept: "application/json" }, signal: controller.signal,
     })
       .then((response) => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
@@ -1001,13 +1002,18 @@ export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
       });
   };
   const data = view.data;
+  function openEvent(eventId) {
+    const revision = data.eventRevisions?.[eventId];
+    if (typeof revision === "string" && onOpenRecentEvent) onOpenRecentEvent({ runId, revision, turnId, eventId });
+    else onFocusEvent(eventId);
+  }
   return <div className="mt-3 border-t pt-3 text-xs" style={{ borderColor: color.border }}>
     <div className="flex flex-wrap gap-2 items-center">
       <button className="border px-3 py-2" onClick={() => {
         if (!view.data && !view.loading) load();
         else setView((current) => ({ ...current, open: !current.open }));
       }}>{view.open ? "Hide analysis" : "Analyze turn"}</button>
-      {view.open && data && <button className="underline" onClick={load}>Refresh analysis</button>}
+      {view.open && data && <button className="underline" onClick={() => load()}>Refresh analysis</button>}
       <span style={{ color: color.faint }}>On demand · local evidence review</span>
     </div>
     {view.open && <div className="mt-3 space-y-3">
@@ -1015,23 +1021,33 @@ export function TurnAnalysis({ url, runId, turnId, onFocusEvent }) {
       {view.error && <div role="alert" style={{ color: color.red }}>Turn analysis unavailable: {view.error}</div>}
       {data && <>
         <p style={{ color: color.sub }}>This shows what was recorded around the turn, with links to the source events. It cannot establish the agent’s private intent or whether the final answer was correct.</p>
-        {!data.eventCoverage.complete && <p style={{ color: color.amber }}>{data.eventCoverage.sourcePartial ? "Source capture reported missing events." : `Partial event view: ${data.eventCoverage.shown} of ${data.eventCoverage.available} events.`} Later actions or outcomes may be missing.</p>}
+        {data.eventCoverage.sourcePartial && <p style={{ color: color.amber }}>Source capture reported missing events. Later actions or outcomes may be missing.</p>}
+        {data.eventCoverage.shown < data.eventCoverage.available && <p style={{ color: color.sub }}>
+          Action preview covers the first {data.eventCoverage.shown} events. Failure counts cover all {data.eventCoverage.available} recorded events.
+        </p>}
         {data.eventCoverage.multipleProducers && <p style={{ color: color.amber }}>Several producers contributed events. Their timestamps do not establish one authoritative action order.</p>}
         <div>
           <div className="font-semibold" style={{ color: color.text }}>Observed actions</div>
           {data.actions.length ? <ol className="mt-1 space-y-1">{data.actions.map((action) => <li key={action.eventId}>
-            <button className="underline text-left" onClick={() => onFocusEvent(action.eventId)}>{action.label}</button>
-            {action.resultEventId && <> · <button className="underline" onClick={() => onFocusEvent(action.resultEventId)}>open matched result</button></>}
-          </li>)}</ol> : <p style={{ color: color.sub }}>No tool, command, delegation, or retry action was captured.</p>}
+            <button className="underline text-left" onClick={() => openEvent(action.eventId)}>{action.label}</button>
+            {action.resultEventId && <> · <button className="underline" onClick={() => openEvent(action.resultEventId)}>open matched result</button></>}
+          </li>)}</ol> : <p style={{ color: color.sub }}>No tool, command, delegation, or retry action in the preview.</p>}
           {data.actionsTruncated && <p style={{ color: color.amber }}>More actions are recorded than shown here.</p>}
         </div>
         <div>
           <div className="font-semibold" style={{ color: color.text }}>What to review</div>
-          {data.decisionReview?.map((item) => <p key={item.eventId} className="mt-1" style={{ color: color.amber }}><button className="underline text-left" onClick={() => onFocusEvent(item.eventId)}>{item.label}</button></p>)}
+          <p>{`${data.signalCount} recorded ${data.signalCount === 1 ? "failure" : "failures"}`}</p>
+          {data.decisionReview?.map((item) => <p key={item.eventId} className="mt-1" style={{ color: color.amber }}><button className="underline text-left" onClick={() => openEvent(item.eventId)}>{item.label}</button></p>)}
           {data.reviewSignals.length ? <ul className="mt-1 space-y-1">{data.reviewSignals.map((signal) => <li key={signal.eventId}>
-            <button className="underline text-left" onClick={() => onFocusEvent(signal.eventId)}>{signal.label}</button>
-          </li>)}</ul> : <p style={{ color: color.sub }}>No failure signal in the events shown. This does not establish task success.</p>}
-          {data.signalsTruncated && <p style={{ color: color.amber }}>More failure signals are recorded than shown here.</p>}
+            <button className="underline text-left" onClick={() => openEvent(signal.eventId)}>{signal.label}</button>
+          </li>)}</ul> : <p style={{ color: color.sub }}>No failure signal in the recorded events. This does not establish task success.</p>}
+          {data.signalCount > data.signalPageSize && <div className="mt-2 flex flex-wrap items-center gap-3">
+            <span>{data.signalOffset + 1}–{data.signalOffset + data.reviewSignals.length} of {data.signalCount}</span>
+            <button type="button" className="underline disabled:opacity-40" disabled={view.loading || !data.signalOffset}
+              onClick={() => load(Math.max(0, data.signalOffset - data.signalPageSize))}>Previous failures</button>
+            <button type="button" className="underline disabled:opacity-40" disabled={view.loading || data.signalOffset + data.reviewSignals.length >= data.signalCount}
+              onClick={() => load(data.signalOffset + data.signalPageSize)}>Next failures</button>
+          </div>}
         </div>
       </>}
     </div>}
