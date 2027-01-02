@@ -8,6 +8,9 @@ the product is refined.
 
 ### Fixed
 
+- Count failures across the recorded turn and link to each failure in
+  pages of 20, including failures beyond the action preview.
+
 - Show Codex script failures, process exits and failed inner commands in
   captured turns. Identify MCP servers when the history provides them and
   link recorded errors to their tool results.

@@ -72,6 +72,7 @@ class Result:
 
 class QuerySession(Protocol):
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> Result: ...
+    def stream(self, query: str, params: tuple[Any, ...]) -> Iterator[dict[str, Any]]: ...
     def table_exists(self, table: str) -> bool: ...
     def columns(self, table: str) -> set[str]: ...
     def valid_session_predicate(self, trace_alias: str) -> str: ...
@@ -145,6 +146,9 @@ class SQLiteSession:
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> Result:
         return Result(self._connection.execute(query, params))
 
+    def stream(self, query: str, params: tuple[Any, ...]) -> Iterator[dict[str, Any]]:
+        yield from self.execute(query, params)
+
     def table_exists(self, table: str) -> bool:
         return has_table(self._connection, table)
 
@@ -171,6 +175,13 @@ class PostgresSession:
 
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> Result:
         return Result(self._connection.execute(query.replace("?", "%s"), params))
+
+    def stream(self, query: str, params: tuple[Any, ...]) -> Iterator[dict[str, Any]]:
+        # A regular psycopg cursor buffers the entire result on the client.
+        with self._connection.cursor(name="verdict_dashboard_read") as cursor:
+            cursor.itersize = 100
+            cursor.execute(query.replace("?", "%s"), params)
+            yield from Result(cursor)
 
     def table_exists(self, table: str) -> bool:
         return has_table(self._connection, table)

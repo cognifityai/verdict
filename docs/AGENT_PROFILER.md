@@ -245,9 +245,21 @@ this navigation does not call an AI judge. The report appears before the recent
 sample. Historical-prefix findings remain accessible in a collapsed disclosure,
 and the run header identifies tool-call counts from that prefix. Selecting a
 report finding or suggested action opens its supporting recorded event in view.
-The on-demand Turn analysis API can inspect a
-retained tail Turn only after the same complete-capture proof succeeds; it
-still limits the events shown and does not infer unrecorded behavior.
+
+The on-demand Turn analysis API checks the same complete-capture proof
+before inspecting a retained tail Turn. The action preview uses the first
+100 events and lists up to 20 actions. Failure detection uses the same
+explicit status and result fields as Usage across all recorded events for
+that Turn. One incident can produce several failure events.
+A partial source can have additional unrecorded failures.
+
+`GET /api/runs/{run_id}/turns/{turn_id}/analysis` returns `signalCount` and
+up to `signalPageSize` entries in `reviewSignals` starting at `signalOffset`.
+Pass a zero-based `signal_offset` to page through failures. Each request
+reads the current evidence. Refresh from the first page after a rescan.
+`eventCoverage.shown` describes the action preview. `eventRevisions` provides
+the revision needed to open an event in retained local history.
+
 Day token coverage can treat those retained tail Turns as complete only when
 the same proof succeeds. The day issue reader scans retained typed events and
 can report a complete recorded-issue total for that verified source when its
