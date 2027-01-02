@@ -748,15 +748,19 @@ def merge_agent_event(
         (current.privacy_classification, incoming.privacy_classification),
         key=privacy_rank.__getitem__,
     )
-    omission_reason = (
-        _fill_optional(
-            current.omission_reason,
-            incoming.omission_reason,
-            subject="event omission reason",
-        )
-        if privacy is PrivacyClassification.OMITTED
-        else None
-    )
+    omission_reason = None
+    if privacy is PrivacyClassification.OMITTED:
+        omission_reason = current.omission_reason
+        if current.omission_reason != incoming.omission_reason:
+            if local_source is None:
+                raise ValueError("event omission reason cannot be replaced")
+            # A metadata-only scan never inspected the content. Keep the
+            # more specific observation regardless of the order of scans.
+            if {current.omission_reason, incoming.omission_reason} != {
+                "content_capture_disabled", "content_exceeded_evidence_contract",
+            }:
+                raise ValueError("local_source_conflict")
+            omission_reason = "content_exceeded_evidence_contract"
     return AgentEvent(
         event_id=current.event_id,
         turn_id=current.turn_id,

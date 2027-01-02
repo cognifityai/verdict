@@ -7453,3 +7453,69 @@ def test_claude_trace_owner_collision_is_a_conflict_and_preserves_the_first_run(
             if backend != "memory":
                 outcomes = {code: count for code, count, _ in store.local_scan_attempt_summary(tenant)}
                 assert outcomes["failed_local_source_conflict"] == 1
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "postgres"])
+def test_rescan_changes_content_policy_without_losing_events(tmp_path, first, backend):
+    records = _codex_records()
+    records[4]["payload"]["arguments"] = {"nested": ["hidden@example.com", "x" * 5000]}
+    root = tmp_path / "codex"
+    path = root / "a.jsonl"
+    _write_jsonl(path, records[:6])
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from _postgres_test_safety import isolated_test_dsn, validate_test_dsn
+            from verdict.storage import PostgresStorage
+
+            dsn, reason = validate_test_dsn(os.environ.get("VERDICT_TEST_POSTGRES_DSN"),
+                                            allow_any_database=False)
+            if dsn is None:
+                pytest.skip(reason)
+            storage = PostgresStorage(stack.enter_context(isolated_test_dsn(dsn)))
+        elif backend == "sqlite":
+            storage = SQLiteStorage(str(tmp_path / "capture.db"))
+        else:
+            storage = InMemoryStorage()
+        stack.callback(storage.close)
+        original = None
+        for step, enabled in enumerate((first, not first, first, not first)):
+            if step == 1:
+                _write_jsonl(path, records)
+            result = capture_local_agents(storage, tenant_id="local", codex_root=root,
+                                          capture_content=enabled)
+            assert result.stored == 1 and not result.skip_reasons
+            [bundle] = storage.list_agent_run_bundles("local")
+            ids = [e.event_id for e in bundle.events]
+            if original is None:
+                original = ids
+            assert ids == original
+            [call] = [e for e in bundle.events if e.event_type is AgentEventType.TOOL_CALL]
+            assert call.omission_reason == (
+                "content_exceeded_evidence_contract" if first or step else "content_capture_disabled"
+            )
+            assert "arguments" not in call.attributes and "hidden@example.com" not in repr(bundle)
+            assert bool(bundle.turns[0].user_request_redacted) == bool(first or step)
+            assert bool(bundle.turns[0].ended_at) == bool(step)
+            assert storage.list_agent_run_bundles("other") == []
+
+
+def test_omission_merge_is_specific_to_compatible_local_reasons():
+    from verdict.normalized_evidence import merge_agent_event
+
+    event = AgentEvent(
+        "event", "turn", 0, datetime.fromisoformat("2026-01-01T00:00:00+00:00"),
+        AgentEventType.TOOL_CALL, ExecutionStatus.UNKNOWN, "synthetic",
+        {"tool_name": "sample"}, PrivacyClassification.OMITTED, "content_capture_disabled",
+    )
+    limited = replace(event, omission_reason="content_exceeded_evidence_contract")
+    with pytest.raises(ValueError, match="omission reason"):
+        merge_agent_event(event, limited)
+    for source in ("codex", "claude-code"):
+        for left, right in ((event, limited), (limited, event)):
+            assert merge_agent_event(left, right, local_source=source) == limited
+            with pytest.raises(ValueError, match="local_source_conflict"):
+                merge_agent_event(left, replace(right, omission_reason="unknown"), local_source=source)
+            with pytest.raises(ValueError, match="facts cannot be replaced"):
+                merge_agent_event(left, replace(right, attributes={"tool_name": "other"}),
+                                  local_source=source)

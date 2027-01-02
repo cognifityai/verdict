@@ -18,6 +18,9 @@ the product is refined.
   snapshots across turns, events and linked traces. Preserve previously
   linked evidence when a clean import is required.
 
+- Allow local rescans to switch content capture modes when an event was
+  omitted because its content exceeded storage limits.
+
 ## [0.1.0b10] - 2026-12-23
 
 ### Added
